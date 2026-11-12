@@ -39,10 +39,12 @@ from qick.averager_program import QickSweep
 import qickdawg as qd
 from qickdawg.nvpulsing.nvaverageprogram import NVAveragerProgram
 
+DAC_OFFSET_NS = 150 # this have to be calibrated with the exact signal chain. TODO extract as env
+
 # ==============================================================================
 # 0. 连接真实 RFSoC4x2 (把下面三个变量改成你自己的板子配置)
 # ==============================================================================
-BOARD_IP = "192.168.1.XXX"    # <<< 改成你的 RFSoC4x2 / Name Server 所在 IP
+BOARD_IP = "128.95.31.224"    # <<< 改成你的 RFSoC4x2 / Name Server 所在 IP TODO extract as env
 NS_PORT = 8888                # QICK Pyro4 Name Server 默认端口
 PROXY_NAME = "myqick"         # 板子上 qick_server 启动时注册的代理名
 
@@ -144,7 +146,7 @@ class PulsedODMR(NVAveragerProgram):
 
         # --- MW: 纯暗场，驱动自旋跃迁（此刻激光已关闭） ---
         t_mw = self.cfg.init_treg + self.cfg.dark_pre_treg
-        self.pulse(ch=self.cfg.mw_channel, t=t_mw)
+        self.pulse(ch=self.cfg.mw_channel, t=t_mw - ns_to_treg(DAC_OFFSET_NS))
 
         # --- Read: 激光 ON，共振读出自旋布居数，同时触发 ADC 采集 ---
         t_read = t_mw + self.cfg.mw_treg + self.cfg.dark_post_treg
@@ -184,7 +186,7 @@ class PulsedODMR(NVAveragerProgram):
 #   MW_CENTER_FMHZ = soccfg['gens'][MW_CHANNEL]['f_dds'] / 2 - sweep_half_span - sweep_margin - guard
 # (与 test-plot-simulate.py 里处理 dummy 配置频率上限超限的方法完全一致)
 
-MW_CHANNEL = 1          # 改成你板子上实际接了微波链路的 DAC 通道
+MW_CHANNEL = 0          # 改成你板子上实际接了微波链路的 DAC 通道 # TODO documentation; adjust according to real board topology
 ADC_CHANNEL = 0         # 改成你板子上实际接了 APD/PMT 输出的 ADC 通道
 LASER_PMOD = 0          # 改成你板子上实际接了激光快门/AOM TTL 的 PMOD pin
 MW_NQZ = 2              # 1 或 2，取决于 fMW 落在哪个奈奎斯特区，参考上面的说明
@@ -195,10 +197,10 @@ RABI_FREQ_MHZ = 23.0
 T_PI_NS = 1.0 / (2 * RABI_FREQ_MHZ) * 1000.0   # ≈ 21.7 ns
 LINEWIDTH_CONV_MHZ = 46.7
 
-MW_FMHZ_PAPER = 8200.0   # 论文原始中心频率；若超出硬件范围请参考上面注释改成降频值
+MW_FMHZ_PAPER = 40.0   # test freq, adjust according to need
 
 T_INIT_NS = 200.0    # Init 激光脉冲宽度（共振泵浦），请按实际光泵浦动力学调整
-T_DARK_NS = 20.0     # Init->MW 以及 MW->Read 之间的暗场间隔
+T_DARK_NS = 30.0     # Init->MW 以及 MW->Read 之间的暗场间隔
 T_READ_NS = 200.0    # Read 激光脉冲宽度 / ADC 积分窗口
 
 TPROC_CLK_MHZ = soccfg['tprocs'][0]['f_time']   # 真实板卡的 tProc 时钟
@@ -222,7 +224,7 @@ default_config.ddr4 = False             # 按需开启；真实板卡上如不�
 default_config.adc_channel = ADC_CHANNEL
 default_config.mw_channel = MW_CHANNEL
 default_config.mw_nqz = MW_NQZ
-default_config.mw_gain = 15000          # 请先用较低增益测试，再按需调高
+default_config.mw_gain = 30000# 请先用较低增益测试，再按需调高
 default_config.reps = 10000             # 波形循环次数，示波器触发/稳定观测用，不是信噪比平均次数
 default_config.laser_gate_pmod = LASER_PMOD
 
