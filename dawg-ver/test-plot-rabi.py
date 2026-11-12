@@ -52,7 +52,6 @@ soccfg = QickConfig(soc.get_cfg())
 
 print(soccfg)
 
-# 注入真实的 soc / soccfg 给 qickdawg (与 dummy 版唯一不同的地方：soc 不是 None)
 qd.soc = soc
 qd.soccfg = soccfg
 
@@ -121,7 +120,15 @@ class RabiODMR(NVAveragerProgram):
             length=self.cfg.mw_treg_start,
             phase=0)
 
-        self.mw_length_register = self.get_gen_reg(self.cfg.mw_channel, "length")
+        # 注意：真实硬件(FullSpeedGenManager)的寄存器映射里没有独立的 "length" 寄存器
+        # ——脉冲长度被打包编码进 "mode" 寄存器的低 16 位(mode = (flags << 16) | length，
+        # 参见 qick.asm_v1.get_mode_code())。dummy 配置的字典是手工写的，没有做这层校验，
+        # 所以之前能跑；真实板卡严格按真实寄存器映射解析，get_gen_reg(ch, "length") 会
+        # KeyError。这里改为直接对 "mode" 寄存器做线性扫描：由于 set_pulse_registers() 已经
+        # 把 stdysel/mode/outsel 等标志位写入了 mode 寄存器的高位，只要递增量不溢出 16 位
+        # (expts 个 1-tick 步长远小于 65536)，对 mode 寄存器整体做 QickSweep 等价于只改变
+        # 低 16 位的脉冲长度，不会影响其余标志位。
+        self.mw_length_register = self.get_gen_reg(self.cfg.mw_channel, "mode")
 
         self.add_sweep(QickSweep(self,
                                   self.mw_length_register,
@@ -184,12 +191,12 @@ class RabiODMR(NVAveragerProgram):
 MW_CHANNEL = 0          # 改成你板子上实际接了微波链路的 DAC 通道
 ADC_CHANNEL = 0         # 改成你板子上实际接了 APD/PMT 输出的 ADC 通道
 LASER_PMOD = 0          # 改成你板子上实际接了激光快门/AOM TTL 的 PMOD pin
-MW_NQZ = 2              # 1 或 2，取决于 fMW 落在哪个奈奎斯特区
+MW_NQZ = 1              # 1 或 2，取决于 fMW 落在哪个奈奎斯特区
 
 RABI_FREQ_MAX_MHZ = 36.2            # 107W 实测值 (正文)
 T_PI_NS = 1.0 / (2 * RABI_FREQ_MAX_MHZ) * 1000.0   # ≈13.8 ns，硬件编译用的脉宽参考
 
-MW_FMHZ_PAPER = 40.0   # 论文原始中心频率；若超出硬件范围请参考上面注释改成降频值
+MW_FMHZ_PAPER = 300.0   # 论文原始中心频率；若超出硬件范围请参考上面注释改成降频值
 
 MW_PULSE_SCAN_MAX_NS = 130.0   # Fig.5(a) 横轴范围
 N_SWEEP_POINTS = 50            # 脉宽扫描点数
@@ -203,7 +210,7 @@ NS_PER_TICK = 1000.0 / TPROC_CLK_MHZ
 
 
 def ns_to_treg(t_ns):
-    return max(1, round(t_ns / NS_PER_TICK))
+    return max(3, round(t_ns / NS_PER_TICK))
 
 
 default_config = qd.NVConfiguration()
@@ -213,8 +220,8 @@ default_config.ddr4 = False             # 按需开启
 default_config.adc_channel = ADC_CHANNEL
 default_config.mw_channel = MW_CHANNEL
 default_config.mw_nqz = MW_NQZ
-default_config.mw_gain = 30000          # 请先用较低增益测试，再按需调高
-default_config.reps = 10000             # 波形循环次数，示波器触发/稳定观测用
+default_config.mw_gain = 15000          # 请先用较低增益测试，再按需调高
+default_config.reps = 1000000             # 波形循环次数，示波器触发/稳定观测用
 default_config.laser_gate_pmod = LASER_PMOD
 
 default_config.init_treg = ns_to_treg(T_INIT_NS)
