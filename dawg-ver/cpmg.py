@@ -16,12 +16,19 @@ The program only loops the waveform `reps` times for oscilloscope inspection
 Prerequisites
 -------------
 1. Start the QICK Pyro4 service on the board:  python -m qick.pyro
-2. Set BOARD_IP / NS_PORT / PROXY_NAME for your board.
-3. Verify MW_CHANNEL / ADC_CHANNEL / LASER_PMOD match your wiring.
+2. Define the board parameters in `.env` and load it before running
+   (python-dotenv does it automatically; otherwise `set -a; source .env; set +a`).
+3. Verify MW_CHANNEL / ADC_CHANNEL / LASER_PMOD in `.env` match your wiring.
 """
 
 import matplotlib.pyplot as plt
 from copy import copy
+
+# default_config must be imported first: it loads .env
+from default_config import (
+    BOARD_IP, NS_PORT, PROXY_NAME, DAC_OFFSET_NS,
+    build_default_config,
+)
 
 import Pyro4
 from qick import QickConfig
@@ -29,15 +36,9 @@ from qick.averager_program import QickSweep
 import qickdawg as qd
 from qickdawg.nvpulsing.nvaverageprogram import NVAveragerProgram
 
-DAC_OFFSET_NS = 150  # Signal-chain delay compensation; calibrate on the real setup. TODO extract as env
-
 # ==============================================================================
 # 0. Connect to the board
 # ==============================================================================
-BOARD_IP = "128.95.31.224"    # TODO extract as env
-NS_PORT = 8888                # QICK Pyro4 Name Server port
-PROXY_NAME = "myqick"         # Proxy name registered by qick_server
-
 Pyro4.config.SERIALIZER = "pickle"
 Pyro4.config.PICKLE_PROTOCOL_VERSION = 4
 Pyro4.config.SERIALIZERS_ACCEPTED = {"pickle"}
@@ -216,11 +217,7 @@ class CPMGODMR(NVAveragerProgram):
 #
 # The RFSoC4x2 DAC cannot reach 8.2 GHz directly. A 300 MHz placeholder is used;
 # if freq2reg raises a range error, use a value below f_dds/2 of the generator.
-
-MW_CHANNEL = 0          # DAC channel connected to the MW chain
-ADC_CHANNEL = 0         # ADC channel connected to the APD/PMT
-LASER_PMOD = 0          # PMOD pin connected to the laser gate TTL
-MW_NQZ = 1              # Nyquist zone of the MW frequency (1 or 2)
+# (board wiring: MW_CHANNEL / ADC_CHANNEL / LASER_PMOD / MW_NQZ come from .env)
 
 RABI_FREQ_MHZ = 23.0
 T_PI_NS = 1.0 / (2 * RABI_FREQ_MHZ) * 1000.0   # ~21.7 ns
@@ -240,10 +237,6 @@ N_SWEEP_POINTS = 40
 # normal tau sweep.
 DEBUG_FIX_TAU_NS = 200.0
 
-T_INIT_NS = 200.0    # Init laser pulse length
-T_DARK_NS = 30.0     # Dark gaps: Init -> first pi/2 and last pi/2 -> Read
-T_READ_NS = 200.0    # Read laser pulse length / ADC integration window
-
 TPROC_CLK_MHZ = soccfg['tprocs'][0]['f_time']   # tProc clock of the real board
 NS_PER_TICK = 1000.0 / TPROC_CLK_MHZ
 
@@ -260,22 +253,7 @@ def tau_ns_to_half_gap_treg(tau_ns, n):
 
 assert 1 <= N_PULSES <= 3, "N > 3 causes heavy sample heating in the paper"
 
-default_config = qd.NVConfiguration()
-default_config.test = False
-default_config.mw_readout_channel = 1
-default_config.ddr4 = False
-default_config.adc_channel = ADC_CHANNEL
-default_config.mw_channel = MW_CHANNEL
-default_config.mw_nqz = MW_NQZ
-default_config.mw_gain = 15000          # Start with low gain, increase as needed
-default_config.reps = 10000             # Number of waveform repetitions
-default_config.laser_gate_pmod = LASER_PMOD
-
-default_config.init_treg = ns_to_treg(T_INIT_NS)
-default_config.dark_pre_treg = ns_to_treg(T_DARK_NS)
-default_config.dark_post_treg = ns_to_treg(T_DARK_NS)
-default_config.read_treg = ns_to_treg(T_READ_NS)
-default_config.relax_delay_treg = ns_to_treg(1000.0)
+default_config = build_default_config(ns_to_treg, reps=10000)  # number of waveform repetitions
 
 config = copy(default_config)
 config.mw_fMHz = MW_FMHZ_PAPER

@@ -1,0 +1,69 @@
+"""
+Shared settings for the RFSoC4x2 pulse scripts (odmr.py, rabi.py, ramsey.py, cpmg.py).
+
+* Loads hardware parameters from the environment (optionally from a .env file).
+* Provides build_default_config(), the NVConfiguration shared by all four scripts.
+
+Import this module BEFORE reading any of the exported constants.
+"""
+
+import os
+
+try:  # optional: pip install python-dotenv. Otherwise export the vars yourself.
+    from dotenv import load_dotenv
+    load_dotenv()  # shell variables take precedence over .env
+except ImportError:
+    pass
+
+import qickdawg as qd
+
+
+def _env(name, cast=str):
+    try:
+        return cast(os.environ[name])
+    except KeyError:
+        raise RuntimeError(
+            f"Missing environment variable {name}. Define it in .env "
+            f"(and load it, e.g. `set -a; source .env; set +a`).") from None
+
+
+# ---- values taken from .env -------------------------------------------------
+BOARD_IP = _env("BOARD_IP")
+NS_PORT = _env("NS_PORT", int)
+PROXY_NAME = _env("PROXY_NAME")
+DAC_OFFSET_NS = _env("DAC_OFFSET_NS", float)
+MW_CHANNEL = _env("MW_CHANNEL", int)
+ADC_CHANNEL = _env("ADC_CHANNEL", int)
+LASER_PMOD = _env("LASER_PMOD", int)
+MW_NQZ = _env("MW_NQZ", int)
+
+# ---- timing shared by all sequences ----------------------------------------
+T_INIT_NS = 200.0    # Init laser pulse width
+T_DARK_NS = 30.0     # dark gaps around the MW sequence
+T_READ_NS = 200.0    # Read laser pulse width / ADC integration window
+
+
+def build_default_config(ns_to_treg, reps):
+    """Return the default NVConfiguration.
+
+    ns_to_treg : callable converting ns -> tProc register ticks (script-specific,
+                 since it depends on the board clock and minimum pulse length)
+    reps       : number of waveform repetitions (script-specific)
+    """
+    cfg = qd.NVConfiguration()
+    cfg.test = False
+    cfg.mw_readout_channel = 1
+    cfg.ddr4 = False
+    cfg.adc_channel = ADC_CHANNEL
+    cfg.mw_channel = MW_CHANNEL
+    cfg.mw_nqz = MW_NQZ
+    cfg.mw_gain = 15000  # start low, increase as needed
+    cfg.reps = reps
+    cfg.laser_gate_pmod = LASER_PMOD
+
+    cfg.init_treg = ns_to_treg(T_INIT_NS)
+    cfg.dark_pre_treg = ns_to_treg(T_DARK_NS)
+    cfg.dark_post_treg = ns_to_treg(T_DARK_NS)
+    cfg.read_treg = ns_to_treg(T_READ_NS)
+    cfg.relax_delay_treg = ns_to_treg(1000.0)
+    return cfg

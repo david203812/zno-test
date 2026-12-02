@@ -10,29 +10,29 @@ Prerequisites
 -------------
 1. The QICK Pyro4 server must be running on the board:
        python -m qick.pyro
-2. Set BOARD_IP / NS_PORT / PROXY_NAME to match your board:
-   - BOARD_IP:   IP of the machine running the Name Server and qick_server
-   - NS_PORT:    Name Server port (QICK default 8888)
-   - PROXY_NAME: name qick_server registered under (commonly "myqick")
+2. Define BOARD_IP / NS_PORT / PROXY_NAME / DAC_OFFSET_NS / MW_CHANNEL /
+   ADC_CHANNEL / LASER_PMOD / MW_NQZ in `.env` and load it before running
+   (python-dotenv does it automatically; otherwise `set -a; source .env; set +a`).
 """
 
 from copy import copy
 import matplotlib.pyplot as plt
+
+# default_config must be imported first: it loads .env
+from default_config import (
+    BOARD_IP, NS_PORT, PROXY_NAME, DAC_OFFSET_NS,
+    T_INIT_NS, T_DARK_NS, T_READ_NS,
+    build_default_config,
+)
 
 import Pyro4
 from qick import QickConfig
 import qickdawg as qd
 from qickdawg.nvpulsing.nvaverageprogram import NVAveragerProgram
 
-DAC_OFFSET_NS = 200  # Signal-chain delay compensation; must be calibrated. TODO extract as env
-
 # ==============================================================================
 # 0. Connect to the board
 # ==============================================================================
-BOARD_IP = "128.95.31.224"  # TODO extract as env
-NS_PORT = 8888
-PROXY_NAME = "myqick"
-
 Pyro4.config.SERIALIZER = "pickle"
 Pyro4.config.PICKLE_PROTOCOL_VERSION = 4
 Pyro4.config.SERIALIZERS_ACCEPTED = {"pickle"}
@@ -142,11 +142,7 @@ class PulsedODMR(NVAveragerProgram):
 # range, freq2reg raises a RuntimeError listing the allowed range
 # [-f_dds/2, f_dds/2]. In that case lower the frequency, e.g.:
 #   MW_CENTER_FMHZ = soccfg['gens'][MW_CHANNEL]['f_dds'] / 2 - sweep_half_span - sweep_margin - guard
-
-MW_CHANNEL = 0          # TODO documentation; adjust according to real board topology
-ADC_CHANNEL = 0         # ADC channel wired to the APD/PMT output
-LASER_PMOD = 0          # PMOD pin wired to the laser shutter/AOM TTL
-MW_NQZ = 1              # Nyquist zone (1 or 2), depends on fMW
+# (board wiring: MW_CHANNEL / ADC_CHANNEL / LASER_PMOD / MW_NQZ come from .env)
 
 HYPERFINE_SPLITTING_MHZ = 104.0
 N_HYPERFINE_LINES = 10
@@ -156,10 +152,6 @@ LINEWIDTH_CONV_MHZ = 46.7
 
 MW_FMHZ_PAPER = 300.0   # test frequency, adjust as needed
 
-T_INIT_NS = 200.0    # Init laser pulse width
-T_DARK_NS = 30.0     # Init->MW and MW->Read gaps
-T_READ_NS = 200.0    # Read laser pulse width / ADC integration window
-
 TPROC_CLK_MHZ = soccfg['tprocs'][0]['f_time']
 NS_PER_TICK = 1000.0 / TPROC_CLK_MHZ
 
@@ -168,23 +160,8 @@ def ns_to_treg(t_ns):
     return max(1, round(t_ns / NS_PER_TICK))
 
 
-default_config = qd.NVConfiguration()
-default_config.test = False
-default_config.mw_readout_channel = 1
-default_config.ddr4 = False
-default_config.adc_channel = ADC_CHANNEL
-default_config.mw_channel = MW_CHANNEL
-default_config.mw_nqz = MW_NQZ
-default_config.mw_gain = 15000  # start low, increase as needed
-default_config.reps = 10000000  # number of waveform loops (for oscilloscope observation)
-default_config.laser_gate_pmod = LASER_PMOD
-
-default_config.init_treg = ns_to_treg(T_INIT_NS)
-default_config.dark_pre_treg = ns_to_treg(T_DARK_NS)
+default_config = build_default_config(ns_to_treg, reps=10000000)  # waveform loops (for oscilloscope observation)
 default_config.mw_treg = ns_to_treg(T_PI_NS)
-default_config.dark_post_treg = ns_to_treg(T_DARK_NS)
-default_config.read_treg = ns_to_treg(T_READ_NS)
-default_config.relax_delay_treg = ns_to_treg(1000.0)
 
 config = copy(default_config)
 config.mw_fMHz = MW_FMHZ_PAPER
