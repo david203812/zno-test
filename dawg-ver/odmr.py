@@ -1,18 +1,4 @@
 """
-PulsedODMR 真实硬件版本 —— 连接实际 RFSoC4x2 板卡运行
-================================================================
-这是 test-plot-simulate.py (离线 dummy 配置仿真版) 的硬件对应版本。
-PulsedODMR 这个子类的代码完全不变 —— 区别只在于：
-
-  1. 不再手工构造 dummy QickConfig 字典，而是通过 Pyro4 连接到真实跑在
-     RFSoC4x2 上的 qick_server (QICK 官方标准的远程控制方式)，直接拿到
-     板卡真实的 soccfg (gens/readouts/output_pins 等全部来自真实固件)。
-  2. config 频率不再需要"假设换了个新谐振腔、frequency 卡在 dummy DAC
-     上限"这种折中 —— 用的就是真实板卡 soccfg 里各 gen 实际的 f_dds，
-     如果你板子上接的微波链路支持论文的 8.2GHz 频段 (nqz=2 的物理混叠
-     频段)，可以直接改回论文原始数值。
-  3. 最后不再用"离线示意波形重建"，而是调用 prog.acquire() 真正拿硬件
-     采回来的 ADC 数据，并用 PulsedODMR 自带的（简单）分析方法处理。
 
 使用前准备
 ----------
@@ -28,31 +14,28 @@ PulsedODMR 这个子类的代码完全不变 —— 区别只在于：
      (具体以你板子上 qick_server 启动脚本里 register 的名字为准)
 """
 
-import sys
 from copy import copy
 import matplotlib.pyplot as plt
-import numpy as np
 
 import Pyro4
 from qick import QickConfig
-from qick.averager_program import QickSweep
 import qickdawg as qd
 from qickdawg.nvpulsing.nvaverageprogram import NVAveragerProgram
 
-DAC_OFFSET_NS = 150 # this have to be calibrated with the exact signal chain. TODO extract as env
+DAC_OFFSET_NS = 200 # this have to be calibrated with the exact signal chain. TODO extract as env
 
 # ==============================================================================
 # 0. 连接真实 RFSoC4x2 (把下面三个变量改成你自己的板子配置)
 # ==============================================================================
 BOARD_IP = "128.95.31.224"    # <<< 改成你的 RFSoC4x2 / Name Server 所在 IP TODO extract as env
-NS_PORT = 8888                # QICK Pyro4 Name Server 默认端口
-PROXY_NAME = "myqick"         # 板子上 qick_server 启动时注册的代理名
+NS_PORT = 8888                # QICK Pyro4 Name Server default Port
+PROXY_NAME = "myqick"         # qick_server proxy name
 
 Pyro4.config.SERIALIZER = "pickle"
 Pyro4.config.PICKLE_PROTOCOL_VERSION = 4
 Pyro4.config.SERIALIZERS_ACCEPTED = {"pickle"}
 
-print(f"[连接] 正在连接 RFSoC4x2 @ {BOARD_IP}:{NS_PORT} (proxy='{PROXY_NAME}') ...")
+print(f"[Connect] Connecting to RFSoC4x2 @ {BOARD_IP}:{NS_PORT} (proxy='{PROXY_NAME}') ...")
 ns = Pyro4.locateNS(host=BOARD_IP, port=NS_PORT)
 soc = Pyro4.Proxy(ns.lookup(PROXY_NAME))
 soccfg = QickConfig(soc.get_cfg())
@@ -62,7 +45,6 @@ print(soccfg)
 # 注入真实的 soc / soccfg 给 qickdawg (与 dummy 版唯一不同的地方：soc 不是 None)
 qd.soc = soc
 qd.soccfg = soccfg
-
 
 # ==============================================================================
 # 1. PulsedODMR 子类：严格按论文 Fig.4-6 顶部的 Init-MW-Read 序列编译
@@ -118,18 +100,11 @@ class PulsedODMR(NVAveragerProgram):
         self.set_pulse_registers(
             ch=self.cfg.mw_channel,
             style='const',
-            freq=self.cfg.mw_start_freg,
+            # freq=self.cfg.mw_start_freg,
+            freq=self.freq2reg(self.cfg.mw_fMHz, gen_ch=self.cfg.mw_channel),
             gain=self.cfg.mw_gain,
             length=self.cfg.mw_treg,    # MW 脉冲宽度独立于 ADC 积分窗口
             phase=0)
-
-        self.mw_frequency_register = self.get_gen_reg(self.cfg.mw_channel, "freq")
-
-        self.add_sweep(QickSweep(self,
-                                  self.mw_frequency_register,
-                                  self.cfg.mw_start_fMHz,
-                                  self.cfg.mw_end_fMHz,
-                                  self.cfg.nsweep_points))
 
         self.synci(100)  # 给处理器一点时间配置脉冲
         if (self.cfg.ddr4 is True) or (self.cfg.mr is True):
@@ -161,7 +136,6 @@ class PulsedODMR(NVAveragerProgram):
         self.sync_all(self.cfg.relax_delay_treg)
 
     def acquire(self, raw_data=False, *arg, **kwarg):
-        # PODMR 每个 rep 只读出一次（Read 窗口），不是 LockinODMR 那种
         # signal/reference 两次读出的差分方案
         return super().acquire(readouts_per_experiment=1, *arg, **kwarg)
 
@@ -186,10 +160,10 @@ class PulsedODMR(NVAveragerProgram):
 #   MW_CENTER_FMHZ = soccfg['gens'][MW_CHANNEL]['f_dds'] / 2 - sweep_half_span - sweep_margin - guard
 # (与 test-plot-simulate.py 里处理 dummy 配置频率上限超限的方法完全一致)
 
-MW_CHANNEL = 0          # 改成你板子上实际接了微波链路的 DAC 通道 # TODO documentation; adjust according to real board topology
+MW_CHANNEL = 0          # TODO documentation; adjust according to real board topology
 ADC_CHANNEL = 0         # 改成你板子上实际接了 APD/PMT 输出的 ADC 通道
 LASER_PMOD = 0          # 改成你板子上实际接了激光快门/AOM TTL 的 PMOD pin
-MW_NQZ = 2              # 1 或 2，取决于 fMW 落在哪个奈奎斯特区，参考上面的说明
+MW_NQZ = 1              # 1 或 2，取决于 fMW 落在哪个奈奎斯特区，参考上面的说明
 
 HYPERFINE_SPLITTING_MHZ = 104.0
 N_HYPERFINE_LINES = 10
@@ -197,7 +171,7 @@ RABI_FREQ_MHZ = 23.0
 T_PI_NS = 1.0 / (2 * RABI_FREQ_MHZ) * 1000.0   # ≈ 21.7 ns
 LINEWIDTH_CONV_MHZ = 46.7
 
-MW_FMHZ_PAPER = 40.0   # test freq, adjust according to need
+MW_FMHZ_PAPER = 300.0   # test freq, adjust according to need
 
 T_INIT_NS = 200.0    # Init 激光脉冲宽度（共振泵浦），请按实际光泵浦动力学调整
 T_DARK_NS = 30.0     # Init->MW 以及 MW->Read 之间的暗场间隔
@@ -211,21 +185,15 @@ def ns_to_treg(t_ns):
     return max(1, round(t_ns / NS_PER_TICK))
 
 
-sweep_half_span = HYPERFINE_SPLITTING_MHZ * (N_HYPERFINE_LINES - 1) / 2   # 468 MHz
-sweep_margin = LINEWIDTH_CONV_MHZ
-MW_START_FMHZ = MW_FMHZ_PAPER - sweep_half_span - sweep_margin
-MW_END_FMHZ = MW_FMHZ_PAPER + sweep_half_span + sweep_margin
-MW_STEP_FMHZ = 5.0
-
 default_config = qd.NVConfiguration()
-default_config.test = False             # 真实硬件：不是 test 模式
+default_config.test = False
 default_config.mw_readout_channel = 1
 default_config.ddr4 = False             # 按需开启；真实板卡上如不需要 DDR4 buffer 可留 False
 default_config.adc_channel = ADC_CHANNEL
 default_config.mw_channel = MW_CHANNEL
 default_config.mw_nqz = MW_NQZ
-default_config.mw_gain = 30000# 请先用较低增益测试，再按需调高
-default_config.reps = 10000             # 波形循环次数，示波器触发/稳定观测用，不是信噪比平均次数
+default_config.mw_gain = 15000# 请先用较低增益测试，再按需调高
+default_config.reps = 10000000             # 波形循环次数，示波器触发/稳定观测用，不是信噪比平均次数
 default_config.laser_gate_pmod = LASER_PMOD
 
 default_config.init_treg = ns_to_treg(T_INIT_NS)
@@ -237,12 +205,10 @@ default_config.relax_delay_treg = ns_to_treg(1000.0)
 
 config = copy(default_config)
 config.mw_fMHz = MW_FMHZ_PAPER
-config.add_linear_sweep('mw', 'fMHz', start=MW_START_FMHZ, stop=MW_END_FMHZ, delta=MW_STEP_FMHZ)
+config.nsweep_points = 1
 
-print(f"PODMR 扫描范围: {MW_START_FMHZ:.1f} - {MW_END_FMHZ:.1f} MHz, "
-      f"步长 {MW_STEP_FMHZ} MHz, 覆盖 {N_HYPERFINE_LINES} 条超精细线 (间距 {HYPERFINE_SPLITTING_MHZ} MHz)")
 print(f"tπ = {T_PI_NS:.2f} ns -> mw_treg = {config.mw_treg} ticks "
-      f"({NS_PER_TICK:.4f} ns/tick @ {TPROC_CLK_MHZ} MHz tProc 时钟)")
+      f"({NS_PER_TICK:.4f} ns/tick @ {TPROC_CLK_MHZ} MHz tProc clock)")
 
 # 编译程序 (连接到真实板卡后，这一步会在板子上真正配置 tProc 汇编)
 prog = PulsedODMR(config)
@@ -263,8 +229,8 @@ print(prog.asm())
 # acquire() 仍会按 QICK 的标准流程把程序下发并驱动 tProc 循环 reps 次，
 # 这里直接丢弃返回的 ADC 数据即可（没有物理探测器接在 ADC 输入上也没关系，
 # 读到的数值无意义，不会影响 DAC/PMOD 侧的波形输出）。
-print(f"\n[运行] 正在板卡上循环播放 PulsedODMR 波形 ({config.reps} 次循环)，"
-      f"请用示波器探头观测 Laser PMOD / MW DAC 输出 ...")
+print(f"\n[Running] Outputing PulsedODMR wave on the RFSoC ({config.reps} times)，"
+      f"Use oscilloscope probes to detect laser PMOD / MW DAC output ...")
 prog.acquire(soc, progress=True)
 print("[完成] 波形播放结束。")
 
@@ -277,4 +243,4 @@ try:
     plt.suptitle("QICK DAC Pulse Synthesis (PulsedODMR: Init-MW-Read, real board)")
     plt.show()
 except Exception as e:
-    print(f"DAC波形细节绘制跳过: {e}")
+    print(f"Skip DAC drawing: {e}")
