@@ -28,6 +28,9 @@ from copy import copy
 from board_setup import (
     DAC_OFFSET_NS,
     connect_board,
+    ns_to_treg,
+    tau_ns_to_half_gap_treg,
+    ns_per_tick,
     build_default_config,
 )
 
@@ -223,23 +226,9 @@ N_SWEEP_POINTS = 40
 # normal tau sweep.
 DEBUG_FIX_TAU_NS = 200.0
 
-TPROC_CLK_MHZ = soccfg['tprocs'][0]['f_time']   # tProc clock of the real board
-NS_PER_TICK = 1000.0 / TPROC_CLK_MHZ
-
-
-def ns_to_treg(t_ns):
-    # Pulse/window length register; QICK requires length >= 3 ticks
-    return max(3, round(t_ns / NS_PER_TICK))
-
-
-def tau_ns_to_half_gap_treg(tau_ns, n):
-    # tau = 2*N*g  ->  g = tau / (2N)
-    return ns_to_treg(tau_ns / (2.0 * n))
-
-
 assert 1 <= N_PULSES <= 3, "N > 3 causes heavy sample heating in the paper"
 
-default_config = build_default_config(ns_to_treg, reps=10000)  # number of waveform repetitions
+default_config = build_default_config(reps=10000)  # number of waveform repetitions
 
 config = copy(default_config)
 config.mw_fMHz = MW_FMHZ_PAPER
@@ -268,8 +257,8 @@ print(f"pi/2 = {T_PI2_NS:.2f} ns -> {config.mw_pi2_treg} ticks, "
       f"pi = {T_PI_NS:.2f} ns -> {config.mw_pi_treg} ticks, "
       f"refocusing phase = {PI_PHASE_DEG:.0f} deg")
 print(f"MW frequency = {MW_FMHZ_PAPER} MHz (on resonance)")
-print(f"tau quantization step = {2 * N_PULSES * NS_PER_TICK:.3f} ns "
-      f"({NS_PER_TICK:.3f} ns/tick)")
+print(f"tau quantization step = {2 * N_PULSES * ns_per_tick():.3f} ns "
+      f"({ns_per_tick():.3f} ns/tick)")
 
 prog = CPMG(config)
 

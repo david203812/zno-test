@@ -21,6 +21,9 @@ import matplotlib.pyplot as plt
 from board_setup import (
     DAC_OFFSET_NS,
     connect_board,
+    ns_to_treg,
+    tproc_clk_mhz,
+    ns_per_tick,
     build_default_config,
 )
 
@@ -133,15 +136,7 @@ T_PI_NS = 1.0 / (2 * RABI_FREQ_MHZ) * 1000.0   # ~21.7 ns
 
 MW_FMHZ_PAPER = 300.0   # test frequency, adjust as needed
 
-TPROC_CLK_MHZ = soccfg['tprocs'][0]['f_time']
-NS_PER_TICK = 1000.0 / TPROC_CLK_MHZ
-
-
-def ns_to_treg(t_ns):
-    return max(1, round(t_ns / NS_PER_TICK))
-
-
-default_config = build_default_config(ns_to_treg, reps=10000000)  # waveform loops (for oscilloscope observation)
+default_config = build_default_config(reps=10000000)  # waveform loops (for oscilloscope observation)
 default_config.mw_treg = ns_to_treg(T_PI_NS)
 
 config = copy(default_config)
@@ -149,7 +144,7 @@ config.mw_fMHz = MW_FMHZ_PAPER
 config.nsweep_points = 1
 
 print(f"tπ = {T_PI_NS:.2f} ns -> mw_treg = {config.mw_treg} ticks "
-      f"({NS_PER_TICK:.4f} ns/tick @ {TPROC_CLK_MHZ} MHz tProc clock)")
+      f"({ns_per_tick():.4f} ns/tick @ {tproc_clk_mhz()} MHz tProc clock)")
 
 prog = PulsedODMR(config)
 

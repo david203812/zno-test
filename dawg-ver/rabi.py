@@ -23,6 +23,7 @@ from board_setup import (
     DAC_OFFSET_NS,
     T_INIT_NS, T_DARK_NS, T_READ_NS,
     connect_board,
+    ns_to_treg,
     build_default_config,
 )
 
@@ -157,15 +158,7 @@ MW_FMHZ_PAPER = 300.0   # lower this if the hardware range is exceeded (see abov
 MW_PULSE_SCAN_MAX_NS = 130.0
 N_SWEEP_POINTS = 50
 
-TPROC_CLK_MHZ = soccfg['tprocs'][0]['f_time']
-NS_PER_TICK = 1000.0 / TPROC_CLK_MHZ
-
-
-def ns_to_treg(t_ns):
-    return max(3, round(t_ns / NS_PER_TICK))
-
-
-default_config = build_default_config(ns_to_treg, reps=1000000)  # waveform loops (for oscilloscope observation)
+default_config = build_default_config(reps=1000000)  # waveform loops (for oscilloscope observation)
 
 config = copy(default_config)
 config.mw_fMHz = MW_FMHZ_PAPER

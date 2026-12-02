@@ -3,7 +3,10 @@ Shared board setup for the RFSoC4x2 pulse scripts (odmr.py, rabi.py, ramsey.py, 
 
 * Loads hardware parameters from the environment (optionally from a .env file).
 * Provides connect_board(), which connects to the QICK Pyro4 server and returns
-  (soc, soccfg).
+  (soc, soccfg). It also records the board's tProc clock.
+* Provides the ns -> tProc register tick helpers (ns_to_treg, ns_to_offset,
+  tau_ns_to_half_gap_treg). They depend on the tProc clock, so they can only be
+  used after connect_board() has been called.
 * Provides build_default_config(), the NVConfiguration shared by all four scripts.
 
 Import this module BEFORE reading any of the exported constants.
@@ -45,6 +48,11 @@ MW_NQZ = _env("MW_NQZ", int)
 T_INIT_NS = 200.0    # Init laser pulse width
 T_DARK_NS = 30.0     # dark gaps around the MW sequence
 T_READ_NS = 200.0    # Read laser pulse width / ADC integration window
+T_DELAY_NS = 1000.0
+
+# ---- tProc clock (filled in by connect_board) ------------------------------
+_tproc_clk_mhz = None
+_ns_per_tick = None
 
 
 def connect_board():
@@ -70,15 +78,50 @@ def connect_board():
 
     qd.soc = soc
     qd.soccfg = soccfg
+
+    global _tproc_clk_mhz, _ns_per_tick
+    _tproc_clk_mhz = soccfg['tprocs'][0]['f_time']   # tProc clock of the real board
+    _ns_per_tick = 1000.0 / _tproc_clk_mhz
     return soc, soccfg
 
 
-def build_default_config(ns_to_treg, reps):
-    """Return the default NVConfiguration.
+# ---- tProc timing helpers (require connect_board() first) -------------------
+def tproc_clk_mhz():
+    """tProc clock frequency in MHz."""
+    if _tproc_clk_mhz is None:
+        raise RuntimeError("tProc clock unknown: call connect_board() first.")
+    return _tproc_clk_mhz
 
-    ns_to_treg : callable converting ns -> tProc register ticks (script-specific,
-                 since it depends on the board clock and minimum pulse length)
-    reps       : number of waveform repetitions (script-specific)
+
+def ns_per_tick():
+    """Duration of one tProc tick in ns."""
+    if _ns_per_tick is None:
+        raise RuntimeError("tProc clock unknown: call connect_board() first.")
+    return _ns_per_tick
+
+
+def ns_to_treg(t_ns, min_ticks=3):
+    """ns -> tProc register ticks, for pulse/window lengths.
+
+    QICK requires a length of at least 3 ticks, hence the default min_ticks.
+    """
+    return max(min_ticks, round(t_ns / ns_per_tick()))
+
+
+def ns_to_offset(t_ns):
+    """ns -> tProc ticks for pure time offsets (may be 0)."""
+    return max(0, round(t_ns / ns_per_tick()))
+
+
+def tau_ns_to_half_gap_treg(tau_ns, n):
+    """Total free-evolution time tau (ns) -> half-gap g = tau/(2N) in ticks (tau = 2*N*g)."""
+    return ns_to_treg(tau_ns / (2.0 * n))
+
+
+def build_default_config(reps):
+    """Return the default NVConfiguration (requires connect_board() first).
+
+    reps : number of waveform repetitions (script-specific)
     """
     cfg = qd.NVConfiguration()
     cfg.test = False
@@ -95,5 +138,5 @@ def build_default_config(ns_to_treg, reps):
     cfg.dark_pre_treg = ns_to_treg(T_DARK_NS)
     cfg.dark_post_treg = ns_to_treg(T_DARK_NS)
     cfg.read_treg = ns_to_treg(T_READ_NS)
-    cfg.relax_delay_treg = ns_to_treg(1000.0)
+    cfg.relax_delay_treg = ns_to_treg(T_DELAY_NS)
     return cfg
