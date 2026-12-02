@@ -8,8 +8,7 @@ can be probed with an oscilloscope. No ADC data is analyzed.
 
 Prerequisites
 -------------
-1. The QICK Pyro4 server must be running on the board:
-       python -m qick.pyro
+1. The QICK Pyro4 server must be running on the board via jupyter notebook. See README.
 2. Define BOARD_IP / NS_PORT / PROXY_NAME / DAC_OFFSET_NS / MW_CHANNEL /
    ADC_CHANNEL / LASER_PMOD / MW_NQZ in `.env` and load it before running
    (python-dotenv does it automatically; otherwise `set -a; source .env; set +a`).
@@ -21,7 +20,6 @@ import matplotlib.pyplot as plt
 # default_config must be imported first: it loads .env
 from default_config import (
     BOARD_IP, NS_PORT, PROXY_NAME, DAC_OFFSET_NS,
-    T_INIT_NS, T_DARK_NS, T_READ_NS,
     build_default_config,
 )
 
@@ -144,11 +142,8 @@ class PulsedODMR(NVAveragerProgram):
 #   MW_CENTER_FMHZ = soccfg['gens'][MW_CHANNEL]['f_dds'] / 2 - sweep_half_span - sweep_margin - guard
 # (board wiring: MW_CHANNEL / ADC_CHANNEL / LASER_PMOD / MW_NQZ come from .env)
 
-HYPERFINE_SPLITTING_MHZ = 104.0
-N_HYPERFINE_LINES = 10
 RABI_FREQ_MHZ = 23.0
 T_PI_NS = 1.0 / (2 * RABI_FREQ_MHZ) * 1000.0   # ~21.7 ns
-LINEWIDTH_CONV_MHZ = 46.7
 
 MW_FMHZ_PAPER = 300.0   # test frequency, adjust as needed
 

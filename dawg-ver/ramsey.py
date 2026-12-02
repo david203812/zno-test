@@ -1,5 +1,5 @@
 """
-RamseyODMR on a real RFSoC4x2 board.
+Ramsey Interferometry on a real RFSoC4x2 board.
 
 Sequence: Init (laser ON) -> dark_pre -> pi/2 -> free evolution tau (swept)
           -> pi/2 -> dark_post -> Read (laser ON)
@@ -9,8 +9,7 @@ can be probed with an oscilloscope. No ADC data is analyzed.
 
 Prerequisites
 -------------
-1. The QICK Pyro4 server must be running on the board:
-       python -m qick.pyro
+1. The QICK Pyro4 server must be running on the board via jupyter notebook. See README.
 2. Define the board parameters in `.env` and load it before running
    (python-dotenv does it automatically; otherwise `set -a; source .env; set +a`).
 3. Verify MW_CHANNEL / ADC_CHANNEL / LASER_PMOD in `.env` match your wiring.
@@ -51,16 +50,16 @@ qd.soccfg = soccfg
 
 
 # ==============================================================================
-# 1. RamseyODMR program
+# 1. Ramseyprogram
 # ==============================================================================
-class RamseyODMR(NVAveragerProgram):
+class Ramsey(NVAveragerProgram):
     '''
     Fixed (detuned) MW frequency, swept free-evolution time tau.
 
     Parameters (required cfg attributes)
     -------------------------------------------------------------------
     adc_channel, laser_gate_pmod, mw_channel, mw_nqz, mw_gain, reps
-                       -- same as PulsedODMR / RabiODMR
+                       -- same as PulsedODMR 
     mw_fMHz            -- MW frequency (transition center plus a fixed detuning)
     mw_pi2_treg        -- pi/2 pulse width (register units)
     delay_start_treg   -- tau sweep start
@@ -238,16 +237,16 @@ print(f"MW frequency = transition center ({MW_CENTER_FMHZ_PAPER}MHz) + detuning 
 print(f"Assumed Init/Read laser pulse width = {T_INIT_NS:.0f} ns -> {config.init_treg} ticks, "
       f"assumed dark gap = {T_DARK_NS:.0f} ns -> {config.dark_pre_treg} ticks")
 
-prog = RamseyODMR(config)
+prog = Ramsey(config)
 
-print("\n=== tProcessor assembly compiled successfully (RamseyODMR: Init-pi/2-tau-pi/2-Read, real hardware) ===")
+print("\n=== tProcessor assembly compiled successfully (Ramsey: Init-pi/2-tau-pi/2-Read, real hardware) ===")
 print(prog.asm())
 
 
 # ==============================================================================
 # 3. Play the waveform on the board (for oscilloscope probing, no ADC analysis)
 # ==============================================================================
-print(f"\n[Running] Looping RamseyODMR waveform on the board ({config.reps} loops), "
+print(f"\n[Running] Looping Ramsey waveform on the board ({config.reps} loops), "
       f"probe the Laser PMOD / MW DAC outputs with an oscilloscope ...")
 prog.acquire(soc, progress=True)
 print("[Done] Waveform playback finished.")
@@ -258,7 +257,7 @@ print("[Done] Waveform playback finished.")
 # ==============================================================================
 try:
     fig_dac = prog.plot_pulses()
-    plt.suptitle("QICK DAC Pulse Synthesis (RamseyODMR: Init-pi/2-tau-pi/2-Read, real board)")
+    plt.suptitle("QICK DAC Pulse Synthesis (Ramsey: Init-pi/2-tau-pi/2-Read, real board)")
     plt.show()
 except Exception as e:
     print(f"Skipped DAC waveform plotting: {e}")

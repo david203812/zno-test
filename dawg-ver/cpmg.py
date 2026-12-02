@@ -15,7 +15,7 @@ The program only loops the waveform `reps` times for oscilloscope inspection
 
 Prerequisites
 -------------
-1. Start the QICK Pyro4 service on the board:  python -m qick.pyro
+1. The QICK Pyro4 server must be running on the board via jupyter notebook. See README.
 2. Define the board parameters in `.env` and load it before running
    (python-dotenv does it automatically; otherwise `set -a; source .env; set +a`).
 3. Verify MW_CHANNEL / ADC_CHANNEL / LASER_PMOD in `.env` match your wiring.
@@ -55,9 +55,9 @@ qd.soccfg = soccfg
 
 
 # ==============================================================================
-# 1. CPMGODMR program
+# 1. CPMG program
 # ==============================================================================
-class CPMGODMR(NVAveragerProgram):
+class CPMG(NVAveragerProgram):
     '''
     CPMG dynamical-decoupling sequence at a fixed, on-resonance MW frequency,
     sweeping the total free-evolution time tau.
@@ -285,7 +285,7 @@ print(f"MW frequency = {MW_FMHZ_PAPER} MHz (on resonance)")
 print(f"tau quantization step = {2 * N_PULSES * NS_PER_TICK:.3f} ns "
       f"({NS_PER_TICK:.3f} ns/tick)")
 
-prog = CPMGODMR(config)
+prog = CPMG(config)
 
 print(f"\n=== tProcessor assembly (CPMG N={N_PULSES}) ===")
 print(prog.asm())

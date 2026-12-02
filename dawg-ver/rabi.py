@@ -1,5 +1,5 @@
 """
-RabiODMR on a real RFSoC4x2 board.
+Rabi Oscillation on a real RFSoC4x2 board.
 
 Sequence: Laser ON (Init) -> dark -> MW (pulse length swept) -> dark -> Laser ON (Read)
 
@@ -9,8 +9,7 @@ with an oscilloscope. No ADC data is analyzed.
 
 Prerequisites
 -------------
-1. The QICK Pyro4 server must be running on the board:
-       python -m qick.pyro
+1. The QICK Pyro4 server must be running on the board via jupyter notebook. See README.
 2. Define the board parameters in `.env` and load it before running
    (python-dotenv does it automatically; otherwise `set -a; source .env; set +a`).
 3. Verify MW_CHANNEL / ADC_CHANNEL / LASER_PMOD in `.env` match your wiring.
@@ -51,16 +50,16 @@ qd.soccfg = soccfg
 
 
 # ==============================================================================
-# 1. RabiODMR program
+# 1. Rabi program
 # ==============================================================================
-class RabiODMR(NVAveragerProgram):
+class Rabi(NVAveragerProgram):
     '''
     Fixed MW frequency, swept MW pulse length.
 
     Parameters (required cfg attributes)
     -------------------------------------------------------------------
     adc_channel, laser_gate_pmod, mw_channel, mw_nqz, mw_gain, reps
-                       -- same as PulsedODMR / LockinODMR
+                       -- same as PulsedODMR
     mw_fMHz            -- fixed MW frequency
     nsweep_points      -- number of pulse-length sweep points
     init_treg          -- Init laser pulse width (register units)
@@ -194,9 +193,9 @@ print(f"Reference tπ for compilation = {T_PI_NS:.2f} ns (max Rabi frequency ΩR
 print(f"Assumed Init/Read laser pulse width = {T_INIT_NS:.0f} ns -> {config.init_treg} ticks, "
       f"assumed dark gap = {T_DARK_NS:.0f} ns -> {config.dark_post_treg} ticks")
 
-prog = RabiODMR(config)
+prog = Rabi(config)
 
-print("\n=== tProcessor assembly compiled successfully (RabiODMR: Init-MW(sweep length)-Read, real hardware) ===")
+print("\n=== tProcessor assembly compiled successfully (Rabi: Init-MW(sweep length)-Read, real hardware) ===")
 print(prog.asm())
 
 
@@ -204,7 +203,7 @@ print(prog.asm())
 # 3. Play the waveform on the board (for oscilloscope probing, no ADC analysis)
 # ==============================================================================
 # Probe the Laser PMOD TTL output (LASER_PMOD) and the MW DAC output (MW_CHANNEL).
-print(f"\n[Running] Looping RabiODMR waveform on the board ({config.reps} loops), "
+print(f"\n[Running] Looping Rabi waveform on the board ({config.reps} loops), "
       f"probe the Laser PMOD / MW DAC outputs with an oscilloscope ...")
 prog.acquire(soc, progress=True)
 print("[Done] Waveform playback finished.")
@@ -215,7 +214,7 @@ print("[Done] Waveform playback finished.")
 # ==============================================================================
 try:
     fig_dac = prog.plot_pulses()
-    plt.suptitle("QICK DAC Pulse Synthesis (RabiODMR: Init-MW(sweep length)-Read, real board)")
+    plt.suptitle("QICK DAC Pulse Synthesis (Rabi: Init-MW(sweep length)-Read, real board)")
     plt.show()
 except Exception as e:
     print(f"Skipped DAC waveform plotting: {e}")
