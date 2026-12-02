@@ -18,35 +18,21 @@ Prerequisites
 from copy import copy
 import matplotlib.pyplot as plt
 
-# default_config must be imported first: it loads .env
-from default_config import (
-    BOARD_IP, NS_PORT, PROXY_NAME, DAC_OFFSET_NS,
+# board_setup must be imported first: it loads .env
+from board_setup import (
+    DAC_OFFSET_NS,
     T_INIT_NS, T_DARK_NS, T_READ_NS,
+    connect_board,
     build_default_config,
 )
 
-import Pyro4
-from qick import QickConfig
 from qick.averager_program import QickSweep
-import qickdawg as qd
 from qickdawg.nvpulsing.nvaverageprogram import NVAveragerProgram
 
 # ==============================================================================
 # 0. Connect to the board
 # ==============================================================================
-Pyro4.config.SERIALIZER = "pickle"
-Pyro4.config.PICKLE_PROTOCOL_VERSION = 4
-Pyro4.config.SERIALIZERS_ACCEPTED = {"pickle"}
-
-print(f"[Connect] Connecting to RFSoC4x2 @ {BOARD_IP}:{NS_PORT} (proxy='{PROXY_NAME}') ...")
-ns = Pyro4.locateNS(host=BOARD_IP, port=NS_PORT)
-soc = Pyro4.Proxy(ns.lookup(PROXY_NAME))
-soccfg = QickConfig(soc.get_cfg())
-
-print(soccfg)
-
-qd.soc = soc
-qd.soccfg = soccfg
+soc, soccfg = connect_board()
 
 
 # ==============================================================================

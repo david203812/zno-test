@@ -1,7 +1,9 @@
 """
-Shared settings for the RFSoC4x2 pulse scripts (odmr.py, rabi.py, ramsey.py, cpmg.py).
+Shared board setup for the RFSoC4x2 pulse scripts (odmr.py, rabi.py, ramsey.py, cpmg.py).
 
 * Loads hardware parameters from the environment (optionally from a .env file).
+* Provides connect_board(), which connects to the QICK Pyro4 server and returns
+  (soc, soccfg).
 * Provides build_default_config(), the NVConfiguration shared by all four scripts.
 
 Import this module BEFORE reading any of the exported constants.
@@ -15,6 +17,8 @@ try:  # optional: pip install python-dotenv. Otherwise export the vars yourself.
 except ImportError:
     pass
 
+import Pyro4
+from qick import QickConfig
 import qickdawg as qd
 
 
@@ -41,6 +45,32 @@ MW_NQZ = _env("MW_NQZ", int)
 T_INIT_NS = 200.0    # Init laser pulse width
 T_DARK_NS = 30.0     # dark gaps around the MW sequence
 T_READ_NS = 200.0    # Read laser pulse width / ADC integration window
+
+
+def connect_board():
+    """Connect to the RFSoC4x2 through the Pyro4 name server.
+
+    Also registers the connection on qickdawg (qd.soc / qd.soccfg).
+
+    Returns
+    -------
+    soc    : Pyro4 proxy of the QICK server running on the board
+    soccfg : QickConfig describing the board's firmware
+    """
+    Pyro4.config.SERIALIZER = "pickle"
+    Pyro4.config.PICKLE_PROTOCOL_VERSION = 4
+    Pyro4.config.SERIALIZERS_ACCEPTED = {"pickle"}
+
+    print(f"[Connect] Connecting to RFSoC4x2 @ {BOARD_IP}:{NS_PORT} (proxy='{PROXY_NAME}') ...")
+    ns = Pyro4.locateNS(host=BOARD_IP, port=NS_PORT)
+    soc = Pyro4.Proxy(ns.lookup(PROXY_NAME))
+    soccfg = QickConfig(soc.get_cfg())
+
+    print(soccfg)
+
+    qd.soc = soc
+    qd.soccfg = soccfg
+    return soc, soccfg
 
 
 def build_default_config(ns_to_treg, reps):
