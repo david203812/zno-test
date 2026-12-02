@@ -47,7 +47,7 @@ soc, soccfg = connect_board()
 # 1. CPMG program
 # ==============================================================================
 class CPMG(NVAveragerProgram):
-    '''
+    """
     CPMG dynamical-decoupling sequence at a fixed, on-resonance MW frequency,
     sweeping the total free-evolution time tau.
 
@@ -67,7 +67,7 @@ class CPMG(NVAveragerProgram):
     dark_post_treg      -- dark gap between last pi/2 and Read
     read_treg           -- Read laser pulse length / ADC integration window
     relax_delay_treg    -- delay between repetitions
-    '''
+    """
 
     required_cfg = [
         "adc_channel",
@@ -88,15 +88,16 @@ class CPMG(NVAveragerProgram):
         "dark_pre_treg",
         "dark_post_treg",
         "read_treg",
-        "relax_delay_treg"]
+        "relax_delay_treg",
+    ]
 
     def initialize(self):
         self.check_cfg()
 
         if self.cfg.mw_gain > 30000:
-            assert 0, 'Microwave gain exceeds maximum value'
+            assert 0, "Microwave gain exceeds maximum value"
 
-        assert int(self.cfg.n_pulses) >= 1, 'n_pulses must be >= 1'
+        assert int(self.cfg.n_pulses) >= 1, "n_pulses must be >= 1"
 
         self.cfg.readout_integration_treg = self.cfg.read_treg
         self.setup_readout()
@@ -107,23 +108,29 @@ class CPMG(NVAveragerProgram):
         # before every pulse in body().
         self.set_pulse_registers(
             ch=self.cfg.mw_channel,
-            style='const',
+            style="const",
             freq=self.cfg.mw_freg,
             gain=self.cfg.mw_gain,
             length=self.cfg.mw_pi2_treg,
-            phase=0)
+            phase=0,
+        )
 
         # Only the half gap g = tau/(2N) is swept. Each QickSweep adds a nested
         # loop (not a simultaneous sweep), so the tau/N gap between pi pulses is
         # implemented as two consecutive sync(g) calls. Hence tau = 2*N*g.
         self.gap_register = self.new_gen_reg(
-            self.cfg.mw_channel, name="half_gap", init_val=self.cfg.half_gap_start_treg)
+            self.cfg.mw_channel, name="half_gap", init_val=self.cfg.half_gap_start_treg
+        )
 
-        self.add_sweep(QickSweep(self,
-                                  self.gap_register,
-                                  self.cfg.half_gap_start_treg,
-                                  self.cfg.half_gap_end_treg,
-                                  self.cfg.nsweep_points))
+        self.add_sweep(
+            QickSweep(
+                self,
+                self.gap_register,
+                self.cfg.half_gap_start_treg,
+                self.cfg.half_gap_end_treg,
+                self.cfg.nsweep_points,
+            )
+        )
 
         self.synci(100)
         if (self.cfg.ddr4 is True) or (self.cfg.mr is True):
@@ -139,11 +146,12 @@ class CPMG(NVAveragerProgram):
         ch = self.cfg.mw_channel
         self.set_pulse_registers(
             ch=ch,
-            style='const',
+            style="const",
             freq=self.cfg.mw_freg,
             gain=self.cfg.mw_gain,
             length=length_treg,
-            phase=self.deg2reg(phase_deg, gen_ch=ch))
+            phase=self.deg2reg(phase_deg, gen_ch=ch),
+        )
         self.pulse(ch=ch, t=0)
         self.sync_all()
 
@@ -156,17 +164,19 @@ class CPMG(NVAveragerProgram):
             pins=[self.cfg.laser_gate_pmod],
             width=self.cfg.init_treg,
             adc_trig_offset=0,
-            t=0)
+            t=0,
+        )
 
         # --- First pi/2 pulse (x axis, phase 0) ---
         t_pulse1 = self.cfg.init_treg + self.cfg.dark_pre_treg
         self.set_pulse_registers(
             ch=ch,
-            style='const',
+            style="const",
             freq=self.cfg.mw_freg,
             gain=self.cfg.mw_gain,
             length=self.cfg.mw_pi2_treg,
-            phase=self.deg2reg(0, gen_ch=ch))
+            phase=self.deg2reg(0, gen_ch=ch),
+        )
         self.pulse(ch=ch, t=t_pulse1 - ns_to_treg(DAC_OFFSET_NS))
         self.sync_all()
 
@@ -188,7 +198,8 @@ class CPMG(NVAveragerProgram):
             pins=[self.cfg.laser_gate_pmod],
             width=self.cfg.read_treg,
             adc_trig_offset=0,
-            t=0)
+            t=0,
+        )
 
         self.wait_all()
         self.sync_all(self.cfg.relax_delay_treg)
@@ -209,16 +220,16 @@ class CPMG(NVAveragerProgram):
 # (board wiring: MW_CHANNEL / ADC_CHANNEL / LASER_PMOD / MW_NQZ come from .env)
 
 RABI_FREQ_MHZ = 23.0
-T_PI_NS = 1.0 / (2 * RABI_FREQ_MHZ) * 1000.0   # ~21.7 ns
-T_PI2_NS = T_PI_NS / 2.0                       # ~10.9 ns
+T_PI_NS = 1.0 / (2 * RABI_FREQ_MHZ) * 1000.0  # ~21.7 ns
+T_PI2_NS = T_PI_NS / 2.0  # ~10.9 ns
 
-MW_FMHZ_PAPER = 300.0   # Resonance frequency placeholder (no detuning)
+MW_FMHZ_PAPER = 300.0  # Resonance frequency placeholder (no detuning)
 
-N_PULSES = 1            # 1 = Hahn echo, 2/3 = CPMG-2/3
-PI_PHASE_DEG = 90.0     # 90 = CPMG (y-axis refocusing), 0 = Carr-Purcell
+N_PULSES = 1  # 1 = Hahn echo, 2/3 = CPMG-2/3
+PI_PHASE_DEG = 90.0  # 90 = CPMG (y-axis refocusing), 0 = Carr-Purcell
 
-TAU_SCAN_START_NS = 20.0    # Total free-evolution time tau, sweep start
-TAU_SCAN_MAX_NS = 800.0     # Sweep end; covers several T2 (~200 ns)
+TAU_SCAN_START_NS = 20.0  # Total free-evolution time tau, sweep start
+TAU_SCAN_MAX_NS = 800.0  # Sweep end; covers several T2 (~200 ns)
 N_SWEEP_POINTS = 40
 
 # Oscilloscope debug switch: set to a number (ns) to hold tau fixed instead of
@@ -243,22 +254,30 @@ if DEBUG_FIX_TAU_NS is not None:
     _fixed = tau_ns_to_half_gap_treg(DEBUG_FIX_TAU_NS, N_PULSES)
     config.half_gap_start_treg = _fixed
     config.half_gap_end_treg = _fixed
-    print(f"[Debug] tau fixed at {DEBUG_FIX_TAU_NS:.1f} ns (N={N_PULSES}, "
-          f"tau/2N = {_fixed} ticks), no sweep.")
+    print(
+        f"[Debug] tau fixed at {DEBUG_FIX_TAU_NS:.1f} ns (N={N_PULSES}, "
+        f"tau/2N = {_fixed} ticks), no sweep."
+    )
 else:
     config.nsweep_points = N_SWEEP_POINTS
     config.half_gap_start_treg = tau_ns_to_half_gap_treg(TAU_SCAN_START_NS, N_PULSES)
     config.half_gap_end_treg = tau_ns_to_half_gap_treg(TAU_SCAN_MAX_NS, N_PULSES)
 
-print(f"CPMG-{N_PULSES} sweep: tau {TAU_SCAN_START_NS:.1f} - {TAU_SCAN_MAX_NS:.1f} ns, "
-      f"tau/2N = {config.half_gap_start_treg} - {config.half_gap_end_treg} ticks, "
-      f"{N_SWEEP_POINTS} points")
-print(f"pi/2 = {T_PI2_NS:.2f} ns -> {config.mw_pi2_treg} ticks, "
-      f"pi = {T_PI_NS:.2f} ns -> {config.mw_pi_treg} ticks, "
-      f"refocusing phase = {PI_PHASE_DEG:.0f} deg")
+print(
+    f"CPMG-{N_PULSES} sweep: tau {TAU_SCAN_START_NS:.1f} - {TAU_SCAN_MAX_NS:.1f} ns, "
+    f"tau/2N = {config.half_gap_start_treg} - {config.half_gap_end_treg} ticks, "
+    f"{N_SWEEP_POINTS} points"
+)
+print(
+    f"pi/2 = {T_PI2_NS:.2f} ns -> {config.mw_pi2_treg} ticks, "
+    f"pi = {T_PI_NS:.2f} ns -> {config.mw_pi_treg} ticks, "
+    f"refocusing phase = {PI_PHASE_DEG:.0f} deg"
+)
 print(f"MW frequency = {MW_FMHZ_PAPER} MHz (on resonance)")
-print(f"tau quantization step = {2 * N_PULSES * ns_per_tick():.3f} ns "
-      f"({ns_per_tick():.3f} ns/tick)")
+print(
+    f"tau quantization step = {2 * N_PULSES * ns_per_tick():.3f} ns "
+    f"({ns_per_tick():.3f} ns/tick)"
+)
 
 prog = CPMG(config)
 
@@ -269,8 +288,10 @@ print(prog.asm())
 # ==============================================================================
 # 3. Play the sequence on the board (for oscilloscope inspection; ADC data unused)
 # ==============================================================================
-print(f"\n[Run] Looping CPMG waveform {config.reps} times; "
-      f"probe Laser PMOD / MW DAC output with an oscilloscope ...")
+print(
+    f"\n[Run] Looping CPMG waveform {config.reps} times; "
+    f"probe Laser PMOD / MW DAC output with an oscilloscope ..."
+)
 prog.acquire(soc, progress=True)
 print("[Done] Playback finished.")
 

@@ -21,7 +21,9 @@ from copy import copy
 # board_setup must be imported first: it loads .env
 from board_setup import (
     DAC_OFFSET_NS,
-    T_INIT_NS, T_DARK_NS, T_READ_NS,
+    T_INIT_NS,
+    T_DARK_NS,
+    T_READ_NS,
     connect_board,
     ns_to_treg,
     build_default_config,
@@ -40,13 +42,13 @@ soc, soccfg = connect_board()
 # 1. Ramseyprogram
 # ==============================================================================
 class Ramsey(NVAveragerProgram):
-    '''
+    """
     Fixed (detuned) MW frequency, swept free-evolution time tau.
 
     Parameters (required cfg attributes)
     -------------------------------------------------------------------
     adc_channel, laser_gate_pmod, mw_channel, mw_nqz, mw_gain, reps
-                       -- same as PulsedODMR 
+                       -- same as PulsedODMR
     mw_fMHz            -- MW frequency (transition center plus a fixed detuning)
     mw_pi2_treg        -- pi/2 pulse width (register units)
     delay_start_treg   -- tau sweep start
@@ -57,7 +59,7 @@ class Ramsey(NVAveragerProgram):
     dark_post_treg     -- gap between end of second pi/2 and start of Read
     read_treg          -- Read laser pulse width / ADC integration window
     relax_delay_treg   -- delay between reps
-    '''
+    """
 
     required_cfg = [
         "adc_channel",
@@ -75,13 +77,14 @@ class Ramsey(NVAveragerProgram):
         "dark_pre_treg",
         "dark_post_treg",
         "read_treg",
-        "relax_delay_treg"]
+        "relax_delay_treg",
+    ]
 
     def initialize(self):
         self.check_cfg()
 
         if self.cfg.mw_gain > 30000:
-            assert 0, 'Microwave gain exceeds maximum value'
+            assert 0, "Microwave gain exceeds maximum value"
 
         self.cfg.readout_integration_treg = self.cfg.read_treg
         self.setup_readout()
@@ -91,22 +94,28 @@ class Ramsey(NVAveragerProgram):
         # pi/2 pulse: fixed frequency, length and gain; phase 0
         self.set_pulse_registers(
             ch=self.cfg.mw_channel,
-            style='const',
+            style="const",
             freq=self.cfg.mw_freg,
             gain=self.cfg.mw_gain,
             length=self.cfg.mw_pi2_treg,
-            phase=0)
+            phase=0,
+        )
 
         # tau is a separate register that is linearly swept; body() adds it to
         # the tProc time pointer via sync().
         self.delay_register = self.new_gen_reg(
-            self.cfg.mw_channel, name="delay", init_val=self.cfg.delay_start_treg)
+            self.cfg.mw_channel, name="delay", init_val=self.cfg.delay_start_treg
+        )
 
-        self.add_sweep(QickSweep(self,
-                                  self.delay_register,
-                                  self.cfg.delay_start_treg,
-                                  self.cfg.delay_end_treg,
-                                  self.cfg.nsweep_points))
+        self.add_sweep(
+            QickSweep(
+                self,
+                self.delay_register,
+                self.cfg.delay_start_treg,
+                self.cfg.delay_end_treg,
+                self.cfg.nsweep_points,
+            )
+        )
 
         self.synci(100)
         if (self.cfg.ddr4 is True) or (self.cfg.mr is True):
@@ -119,7 +128,8 @@ class Ramsey(NVAveragerProgram):
             pins=[self.cfg.laser_gate_pmod],
             width=self.cfg.init_treg,
             adc_trig_offset=0,
-            t=0)
+            t=0,
+        )
 
         # First pi/2 pulse (laser is off).
         # DAC_OFFSET_NS is intentionally not subtracted here: the later pulses
@@ -146,7 +156,8 @@ class Ramsey(NVAveragerProgram):
             pins=[self.cfg.laser_gate_pmod],
             width=self.cfg.read_treg,
             adc_trig_offset=0,
-            t=ns_to_treg(250))
+            t=ns_to_treg(250),
+        )
 
         self.wait_all()
         self.sync_all(self.cfg.relax_delay_treg)
@@ -164,10 +175,12 @@ class Ramsey(NVAveragerProgram):
 # (board wiring: MW_CHANNEL / ADC_CHANNEL / LASER_PMOD / MW_NQZ come from .env)
 
 T_PI_NS = 13.8
-T_PI2_NS = T_PI_NS / 2.0     # ~6.9 ns
+T_PI2_NS = T_PI_NS / 2.0  # ~6.9 ns
 
-MW_CENTER_FMHZ_PAPER = 300.0   # transition center placeholder; lower if the hardware range is exceeded
-RAMSEY_DETUNING_MHZ = 60.0     # fixed detuning (expected oscillation frequency)
+MW_CENTER_FMHZ_PAPER = (
+    300.0  # transition center placeholder; lower if the hardware range is exceeded
+)
+RAMSEY_DETUNING_MHZ = 60.0  # fixed detuning (expected oscillation frequency)
 MW_FMHZ_PAPER = MW_CENTER_FMHZ_PAPER + RAMSEY_DETUNING_MHZ
 
 DELAY_SCAN_MAX_NS = 70.0
@@ -180,7 +193,9 @@ N_SWEEP_POINTS = 60
 # normal tau sweep.
 DEBUG_FIX_TAU_NS = 52.0
 
-default_config = build_default_config(reps=10000)  # waveform loops (for oscilloscope observation)
+default_config = build_default_config(
+    reps=10000
+)  # waveform loops (for oscilloscope observation)
 
 config = copy(default_config)
 config.mw_fMHz = MW_FMHZ_PAPER
@@ -193,34 +208,48 @@ if DEBUG_FIX_TAU_NS is not None:
     _fixed_treg = ns_to_treg(DEBUG_FIX_TAU_NS)
     config.delay_start_treg = _fixed_treg
     config.delay_end_treg = _fixed_treg
-    print(f"[Debug mode] tau fixed at {DEBUG_FIX_TAU_NS:.1f} ns ({_fixed_treg} ticks), "
-          f"no sweep. Record the gap between the end of Init and the start of Read on the scope, "
-          f"then rerun with a different DEBUG_FIX_TAU_NS and compare.")
+    print(
+        f"[Debug mode] tau fixed at {DEBUG_FIX_TAU_NS:.1f} ns ({_fixed_treg} ticks), "
+        f"no sweep. Record the gap between the end of Init and the start of Read on the scope, "
+        f"then rerun with a different DEBUG_FIX_TAU_NS and compare."
+    )
 else:
     config.nsweep_points = N_SWEEP_POINTS
-    config.delay_start_treg = ns_to_treg(1.0)                    # ~0, avoids a zero-length delay
+    config.delay_start_treg = ns_to_treg(1.0)  # ~0, avoids a zero-length delay
     config.delay_end_treg = ns_to_treg(DELAY_SCAN_MAX_NS)
 
-print(f"Ramsey sweep: free-evolution time tau {1.0:.1f} - {DELAY_SCAN_MAX_NS:.1f} ns "
-      f"({config.delay_start_treg} - {config.delay_end_treg} ticks), {N_SWEEP_POINTS} points")
-print(f"pi/2 pulse width = {T_PI2_NS:.2f} ns -> {config.mw_pi2_treg} ticks "
-      f"(corresponds to tπ={T_PI_NS}ns)")
-print(f"MW frequency = transition center ({MW_CENTER_FMHZ_PAPER}MHz) + detuning ({RAMSEY_DETUNING_MHZ}MHz) "
-      f"= {MW_FMHZ_PAPER}MHz")
-print(f"Assumed Init/Read laser pulse width = {T_INIT_NS:.0f} ns -> {config.init_treg} ticks, "
-      f"assumed dark gap = {T_DARK_NS:.0f} ns -> {config.dark_pre_treg} ticks")
+print(
+    f"Ramsey sweep: free-evolution time tau {1.0:.1f} - {DELAY_SCAN_MAX_NS:.1f} ns "
+    f"({config.delay_start_treg} - {config.delay_end_treg} ticks), {N_SWEEP_POINTS} points"
+)
+print(
+    f"pi/2 pulse width = {T_PI2_NS:.2f} ns -> {config.mw_pi2_treg} ticks "
+    f"(corresponds to tπ={T_PI_NS}ns)"
+)
+print(
+    f"MW frequency = transition center ({MW_CENTER_FMHZ_PAPER}MHz) + detuning ({RAMSEY_DETUNING_MHZ}MHz) "
+    f"= {MW_FMHZ_PAPER}MHz"
+)
+print(
+    f"Assumed Init/Read laser pulse width = {T_INIT_NS:.0f} ns -> {config.init_treg} ticks, "
+    f"assumed dark gap = {T_DARK_NS:.0f} ns -> {config.dark_pre_treg} ticks"
+)
 
 prog = Ramsey(config)
 
-print("\n=== tProcessor assembly compiled successfully (Ramsey: Init-pi/2-tau-pi/2-Read, real hardware) ===")
+print(
+    "\n=== tProcessor assembly compiled successfully (Ramsey: Init-pi/2-tau-pi/2-Read, real hardware) ==="
+)
 print(prog.asm())
 
 
 # ==============================================================================
 # 3. Play the waveform on the board (for oscilloscope probing, no ADC analysis)
 # ==============================================================================
-print(f"\n[Running] Looping Ramsey waveform on the board ({config.reps} loops), "
-      f"probe the Laser PMOD / MW DAC outputs with an oscilloscope ...")
+print(
+    f"\n[Running] Looping Ramsey waveform on the board ({config.reps} loops), "
+    f"probe the Laser PMOD / MW DAC outputs with an oscilloscope ..."
+)
 prog.acquire(soc, progress=True)
 print("[Done] Waveform playback finished.")
 
@@ -230,7 +259,9 @@ print("[Done] Waveform playback finished.")
 # ==============================================================================
 try:
     fig_dac = prog.plot_pulses()
-    plt.suptitle("QICK DAC Pulse Synthesis (Ramsey: Init-pi/2-tau-pi/2-Read, real board)")
+    plt.suptitle(
+        "QICK DAC Pulse Synthesis (Ramsey: Init-pi/2-tau-pi/2-Read, real board)"
+    )
     plt.show()
 except Exception as e:
     print(f"Skipped DAC waveform plotting: {e}")

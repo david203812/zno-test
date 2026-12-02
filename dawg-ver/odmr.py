@@ -39,7 +39,7 @@ soc, soccfg = connect_board()
 # 1. PulsedODMR program
 # ==============================================================================
 class PulsedODMR(NVAveragerProgram):
-    '''
+    """
     Init-MW-Read pulsed ODMR sequence.
 
     Parameters (required cfg attributes)
@@ -52,7 +52,7 @@ class PulsedODMR(NVAveragerProgram):
     dark_post_treg  -- gap between end of MW and start of Read
     read_treg       -- Read laser pulse width / ADC integration window
     relax_delay_treg -- delay between reps (laser and MW off)
-    '''
+    """
 
     required_cfg = [
         "adc_channel",
@@ -67,13 +67,14 @@ class PulsedODMR(NVAveragerProgram):
         "mw_treg",
         "dark_post_treg",
         "read_treg",
-        "relax_delay_treg"]
+        "relax_delay_treg",
+    ]
 
     def initialize(self):
         self.check_cfg()
 
         if self.cfg.mw_gain > 30000:
-            assert 0, 'Microwave gain exceeds maximum value'
+            assert 0, "Microwave gain exceeds maximum value"
 
         # ADC integration window matches the Read laser pulse
         self.cfg.readout_integration_treg = self.cfg.read_treg
@@ -83,11 +84,12 @@ class PulsedODMR(NVAveragerProgram):
 
         self.set_pulse_registers(
             ch=self.cfg.mw_channel,
-            style='const',
+            style="const",
             freq=self.freq2reg(self.cfg.mw_fMHz, gen_ch=self.cfg.mw_channel),
             gain=self.cfg.mw_gain,
             length=self.cfg.mw_treg,
-            phase=0)
+            phase=0,
+        )
 
         self.synci(100)
         if (self.cfg.ddr4 is True) or (self.cfg.mr is True):
@@ -100,7 +102,8 @@ class PulsedODMR(NVAveragerProgram):
             pins=[self.cfg.laser_gate_pmod],
             width=self.cfg.init_treg,
             adc_trig_offset=0,
-            t=0)
+            t=0,
+        )
 
         # MW pulse (laser is off)
         t_mw = self.cfg.init_treg + self.cfg.dark_pre_treg
@@ -113,7 +116,8 @@ class PulsedODMR(NVAveragerProgram):
             pins=[self.cfg.laser_gate_pmod],
             width=self.cfg.read_treg,
             adc_trig_offset=0,
-            t=t_read)
+            t=t_read,
+        )
 
         self.wait_all()
         self.sync_all(self.cfg.relax_delay_treg)
@@ -132,23 +136,29 @@ class PulsedODMR(NVAveragerProgram):
 # (board wiring: MW_CHANNEL / ADC_CHANNEL / LASER_PMOD / MW_NQZ come from .env)
 
 RABI_FREQ_MHZ = 23.0
-T_PI_NS = 1.0 / (2 * RABI_FREQ_MHZ) * 1000.0   # ~21.7 ns
+T_PI_NS = 1.0 / (2 * RABI_FREQ_MHZ) * 1000.0  # ~21.7 ns
 
-MW_FMHZ_PAPER = 300.0   # test frequency, adjust as needed
+MW_FMHZ_PAPER = 300.0  # test frequency, adjust as needed
 
-default_config = build_default_config(reps=10000000)  # waveform loops (for oscilloscope observation)
+default_config = build_default_config(
+    reps=10000000
+)  # waveform loops (for oscilloscope observation)
 default_config.mw_treg = ns_to_treg(T_PI_NS)
 
 config = copy(default_config)
 config.mw_fMHz = MW_FMHZ_PAPER
 config.nsweep_points = 1
 
-print(f"tπ = {T_PI_NS:.2f} ns -> mw_treg = {config.mw_treg} ticks "
-      f"({ns_per_tick():.4f} ns/tick @ {tproc_clk_mhz()} MHz tProc clock)")
+print(
+    f"tπ = {T_PI_NS:.2f} ns -> mw_treg = {config.mw_treg} ticks "
+    f"({ns_per_tick():.4f} ns/tick @ {tproc_clk_mhz()} MHz tProc clock)"
+)
 
 prog = PulsedODMR(config)
 
-print("\n=== tProcessor assembly compiled successfully (PulsedODMR: Init-MW-Read, real hardware) ===")
+print(
+    "\n=== tProcessor assembly compiled successfully (PulsedODMR: Init-MW-Read, real hardware) ==="
+)
 print(prog.asm())
 
 
@@ -157,8 +167,10 @@ print(prog.asm())
 # ==============================================================================
 # Probe the Laser PMOD TTL output (LASER_PMOD) and the MW DAC output (MW_CHANNEL).
 # The returned ADC data is discarded.
-print(f"\n[Running] Outputing PulsedODMR wave on the RFSoC ({config.reps} times), "
-      f"Use oscilloscope probes to detect laser PMOD / MW DAC output ...")
+print(
+    f"\n[Running] Outputing PulsedODMR wave on the RFSoC ({config.reps} times), "
+    f"Use oscilloscope probes to detect laser PMOD / MW DAC output ..."
+)
 prog.acquire(soc, progress=True)
 print("[Done] Waveform playback finished.")
 

@@ -16,6 +16,7 @@ import os
 
 try:  # optional: pip install python-dotenv. Otherwise export the vars yourself.
     from dotenv import load_dotenv
+
     load_dotenv()  # shell variables take precedence over .env
 except ImportError:
     pass
@@ -31,7 +32,8 @@ def _env(name, cast=str):
     except KeyError:
         raise RuntimeError(
             f"Missing environment variable {name}. Define it in .env "
-            f"(and load it, e.g. `set -a; source .env; set +a`).") from None
+            f"(and load it, e.g. `set -a; source .env; set +a`)."
+        ) from None
 
 
 # ---- values taken from .env -------------------------------------------------
@@ -45,9 +47,9 @@ LASER_PMOD = _env("LASER_PMOD", int)
 MW_NQZ = _env("MW_NQZ", int)
 
 # ---- timing shared by all sequences ----------------------------------------
-T_INIT_NS = 200.0    # Init laser pulse width
-T_DARK_NS = 30.0     # dark gaps around the MW sequence
-T_READ_NS = 200.0    # Read laser pulse width / ADC integration window
+T_INIT_NS = 200.0  # Init laser pulse width
+T_DARK_NS = 30.0  # dark gaps around the MW sequence
+T_READ_NS = 200.0  # Read laser pulse width / ADC integration window
 T_DELAY_NS = 1000.0
 
 # ---- tProc clock (filled in by connect_board) ------------------------------
@@ -69,7 +71,9 @@ def connect_board():
     Pyro4.config.PICKLE_PROTOCOL_VERSION = 4
     Pyro4.config.SERIALIZERS_ACCEPTED = {"pickle"}
 
-    print(f"[Connect] Connecting to RFSoC4x2 @ {BOARD_IP}:{NS_PORT} (proxy='{PROXY_NAME}') ...")
+    print(
+        f"[Connect] Connecting to RFSoC4x2 @ {BOARD_IP}:{NS_PORT} (proxy='{PROXY_NAME}') ..."
+    )
     ns = Pyro4.locateNS(host=BOARD_IP, port=NS_PORT)
     soc = Pyro4.Proxy(ns.lookup(PROXY_NAME))
     soccfg = QickConfig(soc.get_cfg())
@@ -80,7 +84,7 @@ def connect_board():
     qd.soccfg = soccfg
 
     global _tproc_clk_mhz, _ns_per_tick
-    _tproc_clk_mhz = soccfg['tprocs'][0]['f_time']   # tProc clock of the real board
+    _tproc_clk_mhz = soccfg["tprocs"][0]["f_time"]  # tProc clock of the real board
     _ns_per_tick = 1000.0 / _tproc_clk_mhz
     return soc, soccfg
 
