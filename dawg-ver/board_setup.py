@@ -50,7 +50,7 @@ MW_NQZ = _env("MW_NQZ", int)
 T_INIT_NS = 200.0  # Init laser pulse width
 T_DARK_NS = 30.0  # dark gaps around the MW sequence
 T_READ_NS = 200.0  # Read laser pulse width / ADC integration window
-T_DELAY_NS = 1000.0
+T_DELAY_NS = 200.0
 
 # ---- tProc clock (filled in by connect_board) ------------------------------
 _tproc_clk_mhz = None

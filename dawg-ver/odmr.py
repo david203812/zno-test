@@ -1,30 +1,32 @@
 """
 PulsedODMR on a real RFSoC4x2 board.
 
-Sequence: Laser ON (Init) -> dark -> MW pulse -> dark -> Laser ON (Read)
+Sequence: one-time Init -> dark_pre -> repeat [MW -> dark_post -> Readout -> dark_pre]
 
-The tProc loops the waveform `reps` times so the Laser PMOD and MW DAC outputs
-can be probed with an oscilloscope. No ADC data is analyzed.
+The tProc loops the waveform `reps` times. The Readout PMOD pulse width is
+`read_treg`, configured from T_READ_NS in board_setup.py.
 
 Prerequisites
 -------------
-1. The QICK Pyro4 server must be running on the board via jupyter notebook. See README.
+1. The QICK Pyro4 server must be running on the board via Jupyter notebook. See README.
 2. Define BOARD_IP / NS_PORT / PROXY_NAME / DAC_OFFSET_NS / MW_CHANNEL /
-   ADC_CHANNEL / LASER_PMOD / MW_NQZ in `.env` and load it before running
-   (python-dotenv does it automatically; otherwise `set -a; source .env; set +a`).
+   ADC_CHANNEL / LASER_PMOD / MW_NQZ in `.env` and load it before running.
 """
 
 from copy import copy
 import matplotlib.pyplot as plt
+import traceback
 
 # board_setup must be imported first: it loads .env
 from board_setup import (
     DAC_OFFSET_NS,
     connect_board,
     ns_to_treg,
+    ns_to_offset,
     tproc_clk_mhz,
     ns_per_tick,
     build_default_config,
+    Pyro4,
 )
 
 from qickdawg.nvpulsing.nvaverageprogram import NVAveragerProgram
@@ -39,20 +41,7 @@ soc, soccfg = connect_board()
 # 1. PulsedODMR program
 # ==============================================================================
 class PulsedODMR(NVAveragerProgram):
-    """
-    Init-MW-Read pulsed ODMR sequence.
-
-    Parameters (required cfg attributes)
-    -------------------------------------------------------------------
-    adc_channel, laser_gate_pmod, mw_channel, mw_nqz, mw_gain,
-    nsweep_points, reps                      -- same as LockinODMR
-    init_treg       -- Init laser pulse width (register units)
-    dark_pre_treg   -- gap between end of Init and start of MW
-    mw_treg         -- MW pulse width (e.g. t_pi)
-    dark_post_treg  -- gap between end of MW and start of Read
-    read_treg       -- Read laser pulse width / ADC integration window
-    relax_delay_treg -- delay between reps (laser and MW off)
-    """
+    """One-time Init followed by repeated MW -> Readout sequences."""
 
     required_cfg = [
         "adc_channel",
@@ -67,21 +56,19 @@ class PulsedODMR(NVAveragerProgram):
         "mw_treg",
         "dark_post_treg",
         "read_treg",
-        "relax_delay_treg",
     ]
 
     def initialize(self):
         self.check_cfg()
 
         if self.cfg.mw_gain > 30000:
-            assert 0, "Microwave gain exceeds maximum value"
+            raise ValueError("Microwave gain exceeds maximum value")
 
-        # ADC integration window matches the Read laser pulse
+        # Readout ADC integration window matches the Readout laser gate width.
         self.cfg.readout_integration_treg = self.cfg.read_treg
         self.setup_readout()
 
         self.declare_gen(ch=self.cfg.mw_channel, nqz=self.cfg.mw_nqz)
-
         self.set_pulse_registers(
             ch=self.cfg.mw_channel,
             style="const",
@@ -96,31 +83,43 @@ class PulsedODMR(NVAveragerProgram):
             self.trigger(ddr4=self.cfg.ddr4, mr=self.cfg.mr, adc_trig_offset=0)
         self.synci(100)
 
-    def body(self):
-        # Init: laser ON
+        # Init is emitted once, outside body() and therefore outside the reps loop.
         self.trigger(
             pins=[self.cfg.laser_gate_pmod],
             width=self.cfg.init_treg,
             adc_trig_offset=0,
             t=0,
         )
+        self.wait_all()
 
-        # MW pulse (laser is off)
-        t_mw = self.cfg.init_treg + self.cfg.dark_pre_treg
-        self.pulse(ch=self.cfg.mw_channel, t=t_mw - ns_to_treg(DAC_OFFSET_NS))
+        # DAC_OFFSET_NS is applied only to MW scheduling. Do not include it
+        # in PMOD timing or any dark interval.
+        self.mw_offset_treg = ns_to_offset(DAC_OFFSET_NS)
+        self.mw_gap_treg = self.cfg.dark_pre_treg - self.mw_offset_treg
 
-        # Read: laser ON and ADC trigger
-        t_read = t_mw + self.cfg.mw_treg + self.cfg.dark_post_treg
+        if self.mw_gap_treg < 0:
+            raise ValueError("dark_pre_treg must be >= DAC_OFFSET_NS in tProc ticks")
+
+        # 保留 init_treg，保证首发 MW 排在 Init 结束后
+        self.sync_all(self.cfg.init_treg + self.mw_gap_treg)
+
+    def body(self):
+        # 不传负时间；MW 的提前量由前面的等待间隔补偿
+        self.pulse(ch=self.cfg.mw_channel, t=0)
+
+        # 补回提前量，使 PMOD Readout 的时刻不随 MW offset 改变
+        read_t = self.cfg.mw_treg + self.cfg.dark_post_treg + self.mw_offset_treg
         self.trigger(
             adcs=self.cfg.adcs,
             pins=[self.cfg.laser_gate_pmod],
             width=self.cfg.read_treg,
             adc_trig_offset=0,
-            t=t_read,
+            t=read_t,
         )
 
         self.wait_all()
-        self.sync_all(self.cfg.relax_delay_treg)
+        # 下一轮 MW 前的间隔同样缩短 offset
+        self.sync_all(self.mw_gap_treg)
 
     def acquire(self, raw_data=False, *arg, **kwarg):
         return super().acquire(readouts_per_experiment=1, *arg, **kwarg)
@@ -129,20 +128,11 @@ class PulsedODMR(NVAveragerProgram):
 # ==============================================================================
 # 2. Configuration
 # ==============================================================================
-# The RFSoC4x2 DAC usually cannot reach 8.2 GHz. If the MW frequency is out of
-# range, freq2reg raises a RuntimeError listing the allowed range
-# [-f_dds/2, f_dds/2]. In that case lower the frequency, e.g.:
-#   MW_CENTER_FMHZ = soccfg['gens'][MW_CHANNEL]['f_dds'] / 2 - sweep_half_span - sweep_margin - guard
-# (board wiring: MW_CHANNEL / ADC_CHANNEL / LASER_PMOD / MW_NQZ come from .env)
-
 RABI_FREQ_MHZ = 23.0
 T_PI_NS = 1.0 / (2 * RABI_FREQ_MHZ) * 1000.0  # ~21.7 ns
+MW_FMHZ_PAPER = 300.0  # test frequency; adjust as needed
 
-MW_FMHZ_PAPER = 300.0  # test frequency, adjust as needed
-
-default_config = build_default_config(
-    reps=10000000
-)  # waveform loops (for oscilloscope observation)
+default_config = build_default_config(reps=10000)
 default_config.mw_treg = ns_to_treg(T_PI_NS)
 
 config = copy(default_config)
@@ -153,34 +143,43 @@ print(
     f"tπ = {T_PI_NS:.2f} ns -> mw_treg = {config.mw_treg} ticks "
     f"({ns_per_tick():.4f} ns/tick @ {tproc_clk_mhz()} MHz tProc clock)"
 )
+print(
+    f"Init={config.init_treg} ticks, pre-MW gap={config.dark_pre_treg} ticks, "
+    f"MW={config.mw_treg} ticks, MW-to-Readout gap={config.dark_post_treg} ticks, "
+    f"Readout={config.read_treg} ticks, MW-only DAC offset={DAC_OFFSET_NS} ns"
+)
 
 prog = PulsedODMR(config)
 
 print(
-    "\n=== tProcessor assembly compiled successfully (PulsedODMR: Init-MW-Read, real hardware) ==="
+    "\n=== tProcessor assembly compiled successfully "
+    "(one-time Init, repeated MW-Readout) ==="
 )
 print(prog.asm())
 
 
 # ==============================================================================
-# 3. Play the waveform on the board (for oscilloscope probing, no ADC analysis)
+# 3. Play the waveform on the board
 # ==============================================================================
-# Probe the Laser PMOD TTL output (LASER_PMOD) and the MW DAC output (MW_CHANNEL).
-# The returned ADC data is discarded.
 print(
-    f"\n[Running] Outputing PulsedODMR wave on the RFSoC ({config.reps} times), "
-    f"Use oscilloscope probes to detect laser PMOD / MW DAC output ..."
+    f"\n[Running] Outputting PulsedODMR wave on the RFSoC ({config.reps} reps); "
+    "probe Laser PMOD / MW DAC with the oscilloscope ..."
 )
-prog.acquire(soc, progress=True)
+try:
+    prog.acquire(soc, progress=True)
+except Exception:
+    traceback.print_exc()
+    print("".join(Pyro4.util.getPyroTraceback()))
+# prog.acquire(soc, progress=True)
 print("[Done] Waveform playback finished.")
 
 
 # ==============================================================================
-# 4. Plot the pulse sequence sent to the board
+# 4. Plot the pulse sequence
 # ==============================================================================
 try:
-    fig_dac = prog.plot_pulses()
-    plt.suptitle("QICK DAC Pulse Synthesis (PulsedODMR: Init-MW-Read, real board)")
+    prog.plot_pulses()
+    plt.suptitle("PulsedODMR: one-time Init, repeated MW-Readout")
     plt.show()
 except Exception as e:
     print(f"Skip DAC drawing: {e}")
