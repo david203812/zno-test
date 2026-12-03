@@ -1,7 +1,19 @@
 """
 PulsedODMR on a real RFSoC4x2 board.
 
-Sequence: one-time Init -> dark_pre -> repeat [MW -> dark_post -> Readout -> dark_pre]
+Sequence: repeat [Readout -> dark_pre -> MW -> dark_post] (loops back to Readout)
+
+Init and Readout share the same PMOD gate width (read_treg == init_treg), so a
+separate one-time Init block before the loop is unnecessary: the first Readout
+in the loop plays that role. This also removes the first-iteration/steady-state
+asymmetry that the old one-time-Init version had.
+
+DAC_OFFSET_NS only reschedules the MW command earlier within the dark_pre gap
+to compensate for MW-channel latency; it never changes PMOD/Readout timing.
+Because pulse() cannot take a negative time, dark_pre_treg (ticks) must be >=
+the offset (ticks). Since dark_pre_treg is now a single, uniform parameter (not
+tied to Init's own width), you can size it as large as you need without
+touching Init/Readout.
 
 The tProc loops the waveform `reps` times. The Readout PMOD pulse width is
 `read_treg`, configured from T_READ_NS in board_setup.py.
@@ -15,7 +27,6 @@ Prerequisites
 
 from copy import copy
 import matplotlib.pyplot as plt
-import traceback
 
 # board_setup must be imported first: it loads .env
 from board_setup import (
@@ -26,7 +37,6 @@ from board_setup import (
     tproc_clk_mhz,
     ns_per_tick,
     build_default_config,
-    Pyro4,
 )
 
 from qickdawg.nvpulsing.nvaverageprogram import NVAveragerProgram
@@ -41,7 +51,7 @@ soc, soccfg = connect_board()
 # 1. PulsedODMR program
 # ==============================================================================
 class PulsedODMR(NVAveragerProgram):
-    """One-time Init followed by repeated MW -> Readout sequences."""
+    """Repeated Readout -> MW sequence (no separate one-time Init block)."""
 
     required_cfg = [
         "adc_channel",
@@ -51,7 +61,6 @@ class PulsedODMR(NVAveragerProgram):
         "mw_gain",
         "nsweep_points",
         "reps",
-        "init_treg",
         "dark_pre_treg",
         "mw_treg",
         "dark_post_treg",
@@ -83,31 +92,35 @@ class PulsedODMR(NVAveragerProgram):
             self.trigger(ddr4=self.cfg.ddr4, mr=self.cfg.mr, adc_trig_offset=0)
         self.synci(100)
 
-        # Init is emitted once, outside body() and therefore outside the reps loop.
-        self.trigger(
-            pins=[self.cfg.laser_gate_pmod],
-            width=self.cfg.init_treg,
-            adc_trig_offset=0,
-            t=0,
-        )
-        self.wait_all()
-
-        # DAC_OFFSET_NS is applied only to MW scheduling. Do not include it
-        # in PMOD timing or any dark interval.
+        # DAC_OFFSET_NS compensates MW-channel latency only: the MW command is
+        # scheduled `mw_offset_treg` ticks early inside the dark_pre gap so its
+        # physical output lands where it would with zero offset. PMOD timing
+        # (Readout width, dark_pre, dark_post) is never touched by the offset.
         self.mw_offset_treg = ns_to_offset(DAC_OFFSET_NS)
         self.mw_gap_treg = self.cfg.dark_pre_treg - self.mw_offset_treg
-
         if self.mw_gap_treg < 0:
-            raise ValueError("dark_pre_treg must be >= DAC_OFFSET_NS in tProc ticks")
+            raise ValueError(
+                "dark_pre_treg must be >= DAC_OFFSET_NS converted to tProc ticks; "
+                "increase T_DARK_NS or reduce DAC_OFFSET_NS."
+            )
 
-        # 保留 init_treg，保证首发 MW 排在 Init 结束后
-        self.sync_all(self.cfg.init_treg + self.mw_gap_treg)
+        # First Readout of the loop (plays the former one-time-Init role).
+        # self.trigger(
+        #     adcs=self.cfg.adcs,
+        #     pins=[self.cfg.laser_gate_pmod],
+        #     width=self.cfg.read_treg,
+        #     adc_trig_offset=0,
+        #     t=0,
+        # )
+        # self.wait_all()
+        # self.sync_all(self.mw_gap_treg)
 
     def body(self):
-        # 不传负时间；MW 的提前量由前面的等待间隔补偿
-        self.pulse(ch=self.cfg.mw_channel, t=0)
+        # MW, scheduled mw_offset_treg ticks early to compensate DAC latency.
+        self.pulse(ch=self.cfg.mw_channel, t=DAC_OFFSET_NS)
 
-        # 补回提前量，使 PMOD Readout 的时刻不随 MW offset 改变
+        # Next Readout: measured from the physical (offset-compensated) end of
+        # MW, through dark_post, so Readout timing is independent of the offset.
         read_t = self.cfg.mw_treg + self.cfg.dark_post_treg + self.mw_offset_treg
         self.trigger(
             adcs=self.cfg.adcs,
@@ -118,7 +131,7 @@ class PulsedODMR(NVAveragerProgram):
         )
 
         self.wait_all()
-        # 下一轮 MW 前的间隔同样缩短 offset
+        # dark_pre gap before the next MW (offset compensation applied again).
         self.sync_all(self.mw_gap_treg)
 
     def acquire(self, raw_data=False, *arg, **kwarg):
@@ -144,8 +157,8 @@ print(
     f"({ns_per_tick():.4f} ns/tick @ {tproc_clk_mhz()} MHz tProc clock)"
 )
 print(
-    f"Init={config.init_treg} ticks, pre-MW gap={config.dark_pre_treg} ticks, "
-    f"MW={config.mw_treg} ticks, MW-to-Readout gap={config.dark_post_treg} ticks, "
+    f"pre-MW gap={config.dark_pre_treg} ticks, MW={config.mw_treg} ticks, "
+    f"MW-to-Readout gap={config.dark_post_treg} ticks, "
     f"Readout={config.read_treg} ticks, MW-only DAC offset={DAC_OFFSET_NS} ns"
 )
 
@@ -153,7 +166,7 @@ prog = PulsedODMR(config)
 
 print(
     "\n=== tProcessor assembly compiled successfully "
-    "(one-time Init, repeated MW-Readout) ==="
+    "(repeated Readout -> MW, no separate one-time Init) ==="
 )
 print(prog.asm())
 
@@ -165,12 +178,7 @@ print(
     f"\n[Running] Outputting PulsedODMR wave on the RFSoC ({config.reps} reps); "
     "probe Laser PMOD / MW DAC with the oscilloscope ..."
 )
-try:
-    prog.acquire(soc, progress=True)
-except Exception:
-    traceback.print_exc()
-    print("".join(Pyro4.util.getPyroTraceback()))
-# prog.acquire(soc, progress=True)
+prog.acquire(soc, progress=True)
 print("[Done] Waveform playback finished.")
 
 
@@ -179,7 +187,7 @@ print("[Done] Waveform playback finished.")
 # ==============================================================================
 try:
     prog.plot_pulses()
-    plt.suptitle("PulsedODMR: one-time Init, repeated MW-Readout")
+    plt.suptitle("PulsedODMR: repeated Readout -> MW")
     plt.show()
 except Exception as e:
     print(f"Skip DAC drawing: {e}")

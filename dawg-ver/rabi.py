@@ -103,14 +103,34 @@ class Rabi(NVAveragerProgram):
         # (see qick.asm_v1.get_mode_code()). Sweep "mode" directly; the flag
         # bits in the high bits are unaffected as long as the sweep does not
         # overflow 16 bits.
+        # self.mw_length_register = self.get_gen_reg(self.cfg.mw_channel, "mode")
+
+        mgr = self._gen_mgrs[self.cfg.mw_channel]
+
+        start_val = mgr.get_mode_code(
+            phrst=None,
+            stdysel=None,
+            mode=None,
+            outsel="dds",
+            length=self.cfg.mw_treg_start,
+        )
+        stop_val = mgr.get_mode_code(
+            phrst=None,
+            stdysel=None,
+            mode=None,
+            outsel="dds",
+            length=self.cfg.mw_treg_stop,
+        )
+
         self.mw_length_register = self.get_gen_reg(self.cfg.mw_channel, "mode")
+        print(start_val)
 
         self.add_sweep(
             QickSweep(
                 self,
                 self.mw_length_register,
-                self.cfg.mw_treg_start,
-                self.cfg.mw_treg_stop,
+                start_val,
+                stop_val,
                 self.cfg.nsweep_points,
             )
         )
@@ -169,16 +189,18 @@ MW_PULSE_SCAN_MAX_NS = 130.0
 N_SWEEP_POINTS = 50
 
 default_config = build_default_config(
-    reps=1000000
+    reps=10000
 )  # waveform loops (for oscilloscope observation)
 
 config = copy(default_config)
 config.mw_fMHz = MW_FMHZ_PAPER
-config.nsweep_points = N_SWEEP_POINTS
 config.mw_treg_start = ns_to_treg(1.0)  # ~0, avoids a zero-length pulse
 config.mw_treg_stop = ns_to_treg(
     MW_PULSE_SCAN_MAX_NS
 )  # sweep end and fixed window width
+config.nsweep_points = config.nsweep_points = (
+    config.mw_treg_stop - config.mw_treg_start
+) + 1
 
 print(
     f"Rabi sweep: MW pulse width {1.0:.1f} - {MW_PULSE_SCAN_MAX_NS:.1f} ns "
