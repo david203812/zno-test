@@ -36,6 +36,16 @@ def _env(name, cast=str):
         ) from None
 
 
+# string to bool helper function
+def strtobool(s):
+    if s == "true":
+        return True
+    elif s == "false":
+        return False
+    else:
+        raise ValueError(f"Not support bool value {s}")
+
+
 # ---- values taken from .env -------------------------------------------------
 BOARD_IP = _env("BOARD_IP")
 NS_PORT = _env("NS_PORT", int)
@@ -45,12 +55,17 @@ MW_CHANNEL = _env("MW_CHANNEL", int)
 ADC_CHANNEL = _env("ADC_CHANNEL", int)
 LASER_PMOD = _env("LASER_PMOD", int)
 MW_NQZ = _env("MW_NQZ", int)
+DEV = _env("DEV", strtobool)
 
 # ---- timing shared by all sequences ----------------------------------------
-T_INIT_NS = 200.0  # Init laser pulse width
-T_DARK_NS = 40.0  # dark gaps around the MW sequence
-T_READ_NS = 200.0  # Read laser pulse width / ADC integration window
-T_DELAY_NS = 200.0
+T_INIT_NS = 50000.0  # Init laser pulse width
+T_DARK_NS = 200.0  # dark gaps around the MW sequence
+T_READ_NS = 150000.0  # Read laser pulse width / ADC integration window
+T_DELAY_NS = 500.0
+
+if DEV:
+    T_INIT_NS = 200.0
+    T_READ_NS = 200.0
 
 # ---- tProc clock (filled in by connect_board) ------------------------------
 _tproc_clk_mhz = None
@@ -144,3 +159,8 @@ def build_default_config(reps):
     cfg.read_treg = ns_to_treg(T_READ_NS)
     cfg.relax_delay_treg = ns_to_treg(T_DELAY_NS)
     return cfg
+
+
+if __name__ == "main":
+    soc, soccfg = connect_board()
+    print(build_default_config(1).__dict__)

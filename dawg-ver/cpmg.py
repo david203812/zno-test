@@ -198,7 +198,7 @@ class CPMG(NVAveragerProgram):
             pins=[self.cfg.laser_gate_pmod],
             width=self.cfg.read_treg,
             adc_trig_offset=0,
-            t=0,
+            t=10,
         )
 
         self.wait_all()
@@ -223,10 +223,10 @@ RABI_FREQ_MHZ = 23.0
 T_PI_NS = 1.0 / (2 * RABI_FREQ_MHZ) * 1000.0  # ~21.7 ns
 T_PI2_NS = T_PI_NS / 2.0  # ~10.9 ns
 
-MW_FMHZ_PAPER = 300.0  # Resonance frequency placeholder (no detuning)
+MW_FMHZ_PAPER = 100.0  # Resonance frequency placeholder (no detuning)
 
-N_PULSES = 1  # 1 = Hahn echo, 2/3 = CPMG-2/3
-PI_PHASE_DEG = 90.0  # 90 = CPMG (y-axis refocusing), 0 = Carr-Purcell
+N_PULSES = 2  # 1 = Hahn echo, 2/3 = CPMG-2/3
+PI_PHASE_DEG = 89.0  # 90 = CPMG (y-axis refocusing), 0 = Carr-Purcell
 
 TAU_SCAN_START_NS = 20.0  # Total free-evolution time tau, sweep start
 TAU_SCAN_MAX_NS = 800.0  # Sweep end; covers several T2 (~200 ns)

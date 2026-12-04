@@ -17,6 +17,7 @@ Prerequisites
 
 import matplotlib.pyplot as plt
 from copy import copy
+from utils import run_with_scale
 
 # board_setup must be imported first: it loads .env
 from board_setup import (
@@ -136,11 +137,12 @@ class Ramsey(NVAveragerProgram):
         # are timed from the sync() pointer and do not apply it, so subtracting
         # it would shift this pulse relative to the rest of the sequence.
         t_pulse1 = self.cfg.init_treg + self.cfg.dark_pre_treg
-        self.pulse(ch=self.cfg.mw_channel, t=t_pulse1 - ns_to_treg(DAC_OFFSET_NS))
+        self.pulse(ch=self.cfg.mw_channel, t=0)  # TODO pre dark treg?
         self.sync_all()
 
         # Free evolution: MW off, wait for the swept tau
         self.sync(self.delay_register.page, self.delay_register.addr)
+        self.sync_all()
 
         # Second pi/2 pulse.
         # t=0 must be passed explicitly. If t is omitted, pulse()/trigger()
@@ -148,7 +150,7 @@ class Ramsey(NVAveragerProgram):
         # inserted by sync(), so the pulse would not move with tau. t=0 plays
         # at the current time pointer, which sync() has already advanced.
         self.pulse(ch=self.cfg.mw_channel, t=0)
-        self.sync_all(self.cfg.dark_post_treg)
+        self.sync_all(70)  # TODO use var instead of hardcoding
 
         # Read: laser ON and ADC trigger
         self.trigger(
@@ -156,7 +158,7 @@ class Ramsey(NVAveragerProgram):
             pins=[self.cfg.laser_gate_pmod],
             width=self.cfg.read_treg,
             adc_trig_offset=0,
-            t=ns_to_treg(250),
+            t=0,
         )
 
         self.wait_all()
@@ -191,10 +193,10 @@ N_SWEEP_POINTS = 60
 # overlaid. Set DEBUG_FIX_TAU_NS to a number to hold tau fixed and compare the
 # Read pulse position between runs with different values. Set to None for the
 # normal tau sweep.
-DEBUG_FIX_TAU_NS = 52.0
+DEBUG_FIX_TAU_NS = None
 
 default_config = build_default_config(
-    reps=10000
+    reps=1
 )  # waveform loops (for oscilloscope observation)
 
 config = copy(default_config)
@@ -214,9 +216,9 @@ if DEBUG_FIX_TAU_NS is not None:
         f"then rerun with a different DEBUG_FIX_TAU_NS and compare."
     )
 else:
-    config.nsweep_points = N_SWEEP_POINTS
     config.delay_start_treg = ns_to_treg(1.0)  # ~0, avoids a zero-length delay
     config.delay_end_treg = ns_to_treg(DELAY_SCAN_MAX_NS)
+    config.nsweep_points = (config.delay_end_treg - config.delay_start_treg) + 1
 
 print(
     f"Ramsey sweep: free-evolution time tau {1.0:.1f} - {DELAY_SCAN_MAX_NS:.1f} ns "
@@ -250,7 +252,7 @@ print(
     f"\n[Running] Looping Ramsey waveform on the board ({config.reps} loops), "
     f"probe the Laser PMOD / MW DAC outputs with an oscilloscope ..."
 )
-prog.acquire(soc, progress=True)
+run_with_scale("5us", prog.acquire, "100ns", soc, progress=True)
 print("[Done] Waveform playback finished.")
 
 

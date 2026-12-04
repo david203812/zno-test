@@ -3,16 +3,9 @@ Rabi Oscillation on a real RFSoC4x2 board.
 
 Sequence: Laser ON (Init) -> dark -> MW (pulse length swept) -> dark -> Laser ON (Read)
 
-The MW frequency is fixed and the MW pulse length is swept. The tProc loops
-the waveform `reps` times so the Laser PMOD and MW DAC outputs can be probed
-with an oscilloscope. No ADC data is analyzed.
-
-Prerequisites
--------------
-1. The QICK Pyro4 server must be running on the board via jupyter notebook. See README.
-2. Define the board parameters in `.env` and load it before running
-   (python-dotenv does it automatically; otherwise `set -a; source .env; set +a`).
-3. Verify MW_CHANNEL / ADC_CHANNEL / LASER_PMOD in `.env` match your wiring.
+The MW frequency is fixed and the MW pulse length is swept. The Read laser
+shifts dynamically with the end of the MW pulse so that the post-MW dark gap
+(`dark_post_treg`) remains constant across all sweep steps.
 """
 
 from copy import copy
@@ -29,7 +22,7 @@ from board_setup import (
     build_default_config,
 )
 
-from qick.averager_program import QickSweep
+from qick.averager_program import QickSweep, merge_sweeps
 from qickdawg.nvpulsing.nvaverageprogram import NVAveragerProgram
 
 # ==============================================================================
@@ -43,7 +36,7 @@ soc, soccfg = connect_board()
 # ==============================================================================
 class Rabi(NVAveragerProgram):
     """
-    Fixed MW frequency, swept MW pulse length.
+    Fixed MW frequency, swept MW pulse length, dynamically shifted Readout.
 
     Parameters (required cfg attributes)
     -------------------------------------------------------------------
@@ -54,8 +47,8 @@ class Rabi(NVAveragerProgram):
     init_treg          -- Init laser pulse width (register units)
     dark_pre_treg      -- gap between end of Init and start of MW
     mw_treg_start      -- MW pulse length sweep start
-    mw_treg_stop       -- MW pulse length sweep stop (also used as the fixed window width)
-    dark_post_treg     -- gap between end of MW window and start of Read
+    mw_treg_stop       -- MW pulse length sweep stop
+    dark_post_treg     -- fixed gap between end of MW and start of Read
     read_treg          -- Read laser pulse width / ADC integration window
     relax_delay_treg   -- delay between reps
     """
@@ -98,13 +91,6 @@ class Rabi(NVAveragerProgram):
             phase=0,
         )
 
-        # The hardware generator has no separate "length" register: the pulse
-        # length is packed into the low 16 bits of the "mode" register
-        # (see qick.asm_v1.get_mode_code()). Sweep "mode" directly; the flag
-        # bits in the high bits are unaffected as long as the sweep does not
-        # overflow 16 bits.
-        # self.mw_length_register = self.get_gen_reg(self.cfg.mw_channel, "mode")
-
         mgr = self._gen_mgrs[self.cfg.mw_channel]
 
         start_val = mgr.get_mode_code(
@@ -123,17 +109,25 @@ class Rabi(NVAveragerProgram):
         )
 
         self.mw_length_register = self.get_gen_reg(self.cfg.mw_channel, "mode")
-        print(start_val)
+        self.r_mw_len = self.new_reg(page=0, name="mw_len")
 
-        self.add_sweep(
-            QickSweep(
-                self,
-                self.mw_length_register,
-                start_val,
-                stop_val,
-                self.cfg.nsweep_points,
-            )
+        sweep_mode = QickSweep(
+            self,
+            self.mw_length_register,
+            start_val,
+            stop_val,
+            self.cfg.nsweep_points,
         )
+        sweep_len = QickSweep(
+            self,
+            self.r_mw_len,
+            self.cfg.mw_treg_start,
+            self.cfg.mw_treg_stop,
+            self.cfg.nsweep_points,
+        )
+
+        # Merge both sweeps into a single 1D sweep so MW length and delay step together
+        self.add_sweep(merge_sweeps([sweep_mode, sweep_len]))
 
         self.synci(100)
         if (self.cfg.ddr4 is True) or (self.cfg.mr is True):
@@ -141,7 +135,7 @@ class Rabi(NVAveragerProgram):
         self.synci(100)
 
     def body(self):
-        # Init: laser ON
+        # 1. Init: laser ON
         self.trigger(
             pins=[self.cfg.laser_gate_pmod],
             width=self.cfg.init_treg,
@@ -149,19 +143,21 @@ class Rabi(NVAveragerProgram):
             t=0,
         )
 
-        # MW pulse (laser is off); length is swept by QickSweep
+        # 2. MW pulse (starts after Init + dark_pre)
         t_mw = self.cfg.init_treg + self.cfg.dark_pre_treg
         self.pulse(ch=self.cfg.mw_channel, t=t_mw - ns_to_treg(DAC_OFFSET_NS))
 
-        # Read: start time is computed from the maximum MW length, so every
-        # rep has the same total duration regardless of the current sweep step
-        t_read = t_mw + self.cfg.mw_treg_stop + self.cfg.dark_post_treg
+        # 3. Advance tProc time reference to the end of the current MW pulse
+        self.synci(t_mw)
+        self.sync(self.r_mw_len.page, self.r_mw_len.addr)
+
+        # 4. Read: starts at a fixed dark_post_treg after the end of the MW pulse
         self.trigger(
             adcs=self.cfg.adcs,
             pins=[self.cfg.laser_gate_pmod],
             width=self.cfg.read_treg,
             adc_trig_offset=0,
-            t=t_read,
+            t=0,
         )
 
         self.wait_all()
@@ -174,19 +170,11 @@ class Rabi(NVAveragerProgram):
 # ==============================================================================
 # 2. Configuration
 # ==============================================================================
-# The RFSoC4x2 DAC usually cannot reach 8.2 GHz. If the MW frequency is out of
-# range, freq2reg raises a RuntimeError listing the allowed range
-# [-f_dds/2, f_dds/2]. In that case lower the frequency, e.g.:
-#   MW_FIXED_FMHZ = soccfg['gens'][MW_CHANNEL]['f_dds'] / 2 - guard
-# (board wiring: MW_CHANNEL / ADC_CHANNEL / LASER_PMOD / MW_NQZ come from .env)
-
 RABI_FREQ_MAX_MHZ = 36.2
 T_PI_NS = 1.0 / (2 * RABI_FREQ_MAX_MHZ) * 1000.0  # ~13.8 ns
 
-MW_FMHZ_PAPER = 300.0  # lower this if the hardware range is exceeded (see above)
-
+MW_FMHZ_PAPER = 300.0  # lower this if the hardware range is exceeded
 MW_PULSE_SCAN_MAX_NS = 130.0
-N_SWEEP_POINTS = 50
 
 default_config = build_default_config(
     reps=10000
@@ -194,17 +182,13 @@ default_config = build_default_config(
 
 config = copy(default_config)
 config.mw_fMHz = MW_FMHZ_PAPER
-config.mw_treg_start = ns_to_treg(1.0)  # ~0, avoids a zero-length pulse
-config.mw_treg_stop = ns_to_treg(
-    MW_PULSE_SCAN_MAX_NS
-)  # sweep end and fixed window width
-config.nsweep_points = config.nsweep_points = (
-    config.mw_treg_stop - config.mw_treg_start
-) + 1
+config.mw_treg_start = ns_to_treg(1.0)  # avoids a zero-length pulse
+config.mw_treg_stop = ns_to_treg(MW_PULSE_SCAN_MAX_NS)
+config.nsweep_points = (config.mw_treg_stop - config.mw_treg_start) + 1
 
 print(
     f"Rabi sweep: MW pulse width {1.0:.1f} - {MW_PULSE_SCAN_MAX_NS:.1f} ns "
-    f"({config.mw_treg_start} - {config.mw_treg_stop} ticks), {N_SWEEP_POINTS} points"
+    f"({config.mw_treg_start} - {config.mw_treg_stop} ticks), {config.nsweep_points} points"
 )
 print(
     f"Reference tπ for compilation = {T_PI_NS:.2f} ns (max Rabi frequency ΩR/2π={RABI_FREQ_MAX_MHZ}MHz)"
@@ -217,7 +201,7 @@ print(
 prog = Rabi(config)
 
 print(
-    "\n=== tProcessor assembly compiled successfully (Rabi: Init-MW(sweep length)-Read, real hardware) ==="
+    "\n=== tProcessor assembly compiled successfully (Rabi: Init-MW(sweep length)-Read(dynamic), real hardware) ==="
 )
 print(prog.asm())
 
@@ -225,7 +209,6 @@ print(prog.asm())
 # ==============================================================================
 # 3. Play the waveform on the board (for oscilloscope probing, no ADC analysis)
 # ==============================================================================
-# Probe the Laser PMOD TTL output (LASER_PMOD) and the MW DAC output (MW_CHANNEL).
 print(
     f"\n[Running] Looping Rabi waveform on the board ({config.reps} loops), "
     f"probe the Laser PMOD / MW DAC outputs with an oscilloscope ..."
@@ -240,7 +223,7 @@ print("[Done] Waveform playback finished.")
 try:
     fig_dac = prog.plot_pulses()
     plt.suptitle(
-        "QICK DAC Pulse Synthesis (Rabi: Init-MW(sweep length)-Read, real board)"
+        "QICK DAC Pulse Synthesis (Rabi: Init-MW(sweep length)-Read(dynamic), real board)"
     )
     plt.show()
 except Exception as e:
