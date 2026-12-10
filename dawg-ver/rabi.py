@@ -10,6 +10,7 @@ shifts dynamically with the end of the MW pulse so that the post-MW dark gap
 
 from copy import copy
 import matplotlib.pyplot as plt
+from utils import format_duration_ns, plot_pulse_sequence, treg_to_ns
 
 # board_setup must be imported first: it loads .env
 from board_setup import (
@@ -26,9 +27,8 @@ from qick.averager_program import QickSweep, merge_sweeps
 from qickdawg.nvpulsing.nvaverageprogram import NVAveragerProgram
 
 # ==============================================================================
-# 0. Connect to the board
+# 0. Parameters & Sequence Class
 # ==============================================================================
-soc, soccfg = connect_board()
 
 
 # ==============================================================================
@@ -157,7 +157,7 @@ class Rabi(NVAveragerProgram):
             pins=[self.cfg.laser_gate_pmod],
             width=self.cfg.read_treg,
             adc_trig_offset=0,
-            t=0,
+            t=70,  # TODO extract as env
         )
 
         self.wait_all()
@@ -165,6 +165,66 @@ class Rabi(NVAveragerProgram):
 
     def acquire(self, raw_data=False, *arg, **kwarg):
         return super().acquire(readouts_per_experiment=1, *arg, **kwarg)
+
+    def plot_pulses(self):
+        """Plot the Rabi pulse sequence with configured sweep parameters."""
+        init_ns = treg_to_ns(self, self.cfg.init_treg)
+        dark_pre_ns = treg_to_ns(self, self.cfg.dark_pre_treg)
+        mw_start_ns = treg_to_ns(self, self.cfg.mw_treg_start)
+        mw_stop_ns = treg_to_ns(self, self.cfg.mw_treg_stop)
+        dark_post_ns = treg_to_ns(self, 70)
+        read_ns = treg_to_ns(self, self.cfg.read_treg)
+        relax_ns = treg_to_ns(self, self.cfg.relax_delay_treg)
+
+        blocks = [
+            {
+                "label": "Init",
+                "duration": format_duration_ns(init_ns),
+                "width": 1.8,
+                "laser": True,
+            },
+            {
+                "label": "dark_pre",
+                "duration": format_duration_ns(dark_pre_ns),
+                "width": 1.0,
+            },
+            {
+                "label": "MW",
+                "mw_label": "MW (swept)",
+                "duration": f"{format_duration_ns(mw_start_ns)} ~ {format_duration_ns(mw_stop_ns)}",
+                "width": 1.6,
+                "mw": True,
+                "sweep": True,
+            },
+            {
+                "label": "dark_post",
+                "duration": format_duration_ns(dark_post_ns),
+                "width": 1.0,
+            },
+            {
+                "label": "Read",
+                "duration": format_duration_ns(read_ns),
+                "width": 1.8,
+                "laser": True,
+                "adc": True,
+            },
+            {
+                "label": "relax",
+                "duration": format_duration_ns(relax_ns),
+                "width": 1.0,
+            },
+        ]
+        return plot_pulse_sequence(
+            blocks,
+            title="Rabi Oscillation Pulse Sequence",
+            sweep_note=(
+                f"Sweep MW width from {format_duration_ns(mw_start_ns)} to "
+                f"{format_duration_ns(mw_stop_ns)} in {self.cfg.nsweep_points} steps"
+            ),
+            reps=self.cfg.reps,
+            mw_fMHz=self.cfg.mw_fMHz,
+            footer_note=f"Readout shifts with MW end (fixed post-MW gap = 70 ticks ~ {dark_post_ns:.1f} ns)",
+        )
 
 
 # ==============================================================================
@@ -176,55 +236,57 @@ T_PI_NS = 1.0 / (2 * RABI_FREQ_MAX_MHZ) * 1000.0  # ~13.8 ns
 MW_FMHZ_PAPER = 300.0  # lower this if the hardware range is exceeded
 MW_PULSE_SCAN_MAX_NS = 130.0
 
-default_config = build_default_config(
-    reps=10000
-)  # waveform loops (for oscilloscope observation)
 
-config = copy(default_config)
-config.mw_fMHz = MW_FMHZ_PAPER
-config.mw_treg_start = ns_to_treg(1.0)  # avoids a zero-length pulse
-config.mw_treg_stop = ns_to_treg(MW_PULSE_SCAN_MAX_NS)
-config.nsweep_points = (config.mw_treg_stop - config.mw_treg_start) + 1
+def main():
+    soc, _ = connect_board()
 
-print(
-    f"Rabi sweep: MW pulse width {1.0:.1f} - {MW_PULSE_SCAN_MAX_NS:.1f} ns "
-    f"({config.mw_treg_start} - {config.mw_treg_stop} ticks), {config.nsweep_points} points"
-)
-print(
-    f"Reference tπ for compilation = {T_PI_NS:.2f} ns (max Rabi frequency ΩR/2π={RABI_FREQ_MAX_MHZ}MHz)"
-)
-print(
-    f"Assumed Init/Read laser pulse width = {T_INIT_NS:.0f} ns -> {config.init_treg} ticks, "
-    f"assumed dark gap = {T_DARK_NS:.0f} ns -> {config.dark_post_treg} ticks"
-)
+    default_config = build_default_config(
+        reps=10000
+    )  # waveform loops (for oscilloscope observation)
 
-prog = Rabi(config)
+    config = copy(default_config)
+    config.mw_fMHz = MW_FMHZ_PAPER
+    config.mw_treg_start = ns_to_treg(1.0)  # avoids a zero-length pulse
+    config.mw_treg_stop = ns_to_treg(MW_PULSE_SCAN_MAX_NS)
+    config.nsweep_points = (config.mw_treg_stop - config.mw_treg_start) + 1
 
-print(
-    "\n=== tProcessor assembly compiled successfully (Rabi: Init-MW(sweep length)-Read(dynamic), real hardware) ==="
-)
-print(prog.asm())
-
-
-# ==============================================================================
-# 3. Play the waveform on the board (for oscilloscope probing, no ADC analysis)
-# ==============================================================================
-print(
-    f"\n[Running] Looping Rabi waveform on the board ({config.reps} loops), "
-    f"probe the Laser PMOD / MW DAC outputs with an oscilloscope ..."
-)
-prog.acquire(soc, progress=True)
-print("[Done] Waveform playback finished.")
-
-
-# ==============================================================================
-# 4. Plot the pulse sequence sent to the board
-# ==============================================================================
-try:
-    fig_dac = prog.plot_pulses()
-    plt.suptitle(
-        "QICK DAC Pulse Synthesis (Rabi: Init-MW(sweep length)-Read(dynamic), real board)"
+    print(
+        f"Rabi sweep: MW pulse width {1.0:.1f} - {MW_PULSE_SCAN_MAX_NS:.1f} ns "
+        f"({config.mw_treg_start} - {config.mw_treg_stop} ticks), {config.nsweep_points} points"
     )
-    plt.show()
-except Exception as e:
-    print(f"Skipped DAC waveform plotting: {e}")
+    print(
+        f"Reference tπ for compilation = {T_PI_NS:.2f} ns (max Rabi frequency ΩR/2π={RABI_FREQ_MAX_MHZ}MHz)"
+    )
+    print(
+        f"Assumed Init/Read laser pulse width = {T_INIT_NS:.0f} ns -> {config.init_treg} ticks, "
+        f"assumed dark gap = {T_DARK_NS:.0f} ns -> {config.dark_post_treg} ticks"
+    )
+
+    prog = Rabi(config)
+
+    print(
+        "\n=== tProcessor assembly compiled successfully (Rabi: Init-MW(sweep length)-Read(dynamic), real hardware) ==="
+    )
+    print(prog.asm())
+
+    # 3. Play the waveform on the board (for oscilloscope probing, no ADC analysis)
+    print(
+        f"\n[Running] Looping Rabi waveform on the board ({config.reps} loops), "
+        f"probe the Laser PMOD / MW DAC outputs with an oscilloscope ..."
+    )
+    prog.acquire(soc, progress=True)
+    print("[Done] Waveform playback finished.")
+
+    # 4. Plot the pulse sequence sent to the board
+    try:
+        fig_dac = prog.plot_pulses()
+        plt.suptitle(
+            "QICK DAC Pulse Synthesis (Rabi: Init-MW(sweep length)-Read(dynamic), real board)"
+        )
+        plt.show()
+    except Exception as e:
+        print(f"Skipped DAC waveform plotting: {e}")
+
+
+if __name__ == "__main__":
+    main()

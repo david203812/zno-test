@@ -61,7 +61,7 @@ DEV = _env("DEV", strtobool)
 T_INIT_NS = 50000.0  # Init laser pulse width
 T_DARK_NS = 200.0  # dark gaps around the MW sequence
 T_READ_NS = 150000.0  # Read laser pulse width / ADC integration window
-T_DELAY_NS = 500.0
+T_DELAY_NS = 200.0
 
 if DEV:
     T_INIT_NS = 200.0
