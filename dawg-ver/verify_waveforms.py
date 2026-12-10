@@ -101,7 +101,7 @@ def _ticks_to_ns(ticks: int) -> float:
 # ==============================================================================
 @register_waveform(
     "odmr",
-    description="PulsedODMR (repeated MW -> dark_post -> Read/Init -> dark_pre)",
+    description="PulsedODMR (repeated Readout -> dark_pre -> MW -> dark_post)",
     default_scope_scale="100ns",
 )
 def _make_odmr_spec(name, description, default_scope_scale):
@@ -115,21 +115,22 @@ def _make_odmr_spec(name, description, default_scope_scale):
         return cfg
 
     def build_expected(cfg):
-        mw_ns = _ticks_to_ns(cfg.mw_treg)
-        # Note: odmr.py calls sync_all() after pulse(t=0), then trigger(..., t=mw_treg + dark_post_treg)
-        gap_ns = _ticks_to_ns(cfg.mw_treg + cfg.dark_post_treg)
         read_ns = _ticks_to_ns(cfg.read_treg)
-        pre_ns = _ticks_to_ns(cfg.dark_pre_treg)
+        dark_pre_ns = _ticks_to_ns(cfg.dark_pre_treg)
+        mw_ns = _ticks_to_ns(cfg.mw_treg)
+        dark_post_ns = _ticks_to_ns(cfg.dark_post_treg)
 
-        mw_pulses = [ExpectedPulse("P1_MW", start_ns=0.0, width_ns=mw_ns, phase_deg=0.0, freq_mhz=cfg.mw_fMHz)]
-        laser_pulses = [ExpectedPulse("L1_Read_Init", start_ns=mw_ns + gap_ns, width_ns=read_ns)]
+        mw_start = read_ns + dark_pre_ns
+        total_ns = mw_start + mw_ns + dark_post_ns
         return ExpectedSequence(
             name="PulsedODMR",
-            laser_pulses=laser_pulses,
-            mw_pulses=mw_pulses,
-            total_window_ns=mw_ns + gap_ns + read_ns + pre_ns,
+            laser_pulses=[ExpectedPulse("L1_Read_Init", start_ns=0.0, width_ns=read_ns)],
+            mw_pulses=[
+                ExpectedPulse("P1_MW", start_ns=mw_start, width_ns=mw_ns, phase_deg=0.0, freq_mhz=cfg.mw_fMHz)
+            ],
+            total_window_ns=total_ns,
             mw_freq_mhz=cfg.mw_fMHz,
-            notes=[f"Loop period = {mw_ns + gap_ns + read_ns + pre_ns:.1f} ns"],
+            notes=[f"Loop period = {total_ns:.1f} ns (no relax delay)"],
         )
 
     return WaveformTestSpec(name, description, PulsedODMR, build_cfg, build_expected, default_scope_scale)
@@ -137,7 +138,7 @@ def _make_odmr_spec(name, description, default_scope_scale):
 
 @register_waveform(
     "rabi",
-    description="Rabi with fixed MW width for deterministic scope verification",
+    description="Rabi (repeated Readout -> dark_pre -> MW -> dark_post, fixed width)",
     default_scope_scale="100ns",
 )
 def _make_rabi_spec(name, description, default_scope_scale):
@@ -153,26 +154,22 @@ def _make_rabi_spec(name, description, default_scope_scale):
         return cfg
 
     def build_expected(cfg):
-        init_ns = _ticks_to_ns(cfg.init_treg)
+        read_ns = _ticks_to_ns(cfg.read_treg)
         dark_pre_ns = _ticks_to_ns(cfg.dark_pre_treg)
         mw_ns = _ticks_to_ns(cfg.mw_treg_start)
-        dark_post_ns = _ticks_to_ns(70)  # hardcoded in rabi.py body()
-        read_ns = _ticks_to_ns(cfg.read_treg)
+        dark_post_ns = _ticks_to_ns(cfg.dark_post_treg)
 
-        mw_start = init_ns + dark_pre_ns
-        read_start = mw_start + mw_ns + dark_post_ns
+        mw_start = read_ns + dark_pre_ns
+        total_ns = mw_start + mw_ns + dark_post_ns
         return ExpectedSequence(
             name="Rabi (fixed width)",
-            laser_pulses=[
-                ExpectedPulse("L1_Init", start_ns=0.0, width_ns=init_ns),
-                ExpectedPulse("L2_Read", start_ns=read_start, width_ns=read_ns),
-            ],
+            laser_pulses=[ExpectedPulse("L1_Read_Init", start_ns=0.0, width_ns=read_ns)],
             mw_pulses=[
                 ExpectedPulse("P1_MW", start_ns=mw_start, width_ns=mw_ns, phase_deg=0.0, freq_mhz=cfg.mw_fMHz)
             ],
-            total_window_ns=read_start + read_ns + _ticks_to_ns(cfg.relax_delay_treg),
+            total_window_ns=total_ns,
             mw_freq_mhz=cfg.mw_fMHz,
-            notes=[f"Fixed MW width = {mw_ns:.1f} ns ({cfg.mw_treg_start} ticks)"],
+            notes=[f"Fixed MW width = {mw_ns:.1f} ns ({cfg.mw_treg_start} ticks), no relax delay"],
         )
 
     return WaveformTestSpec(name, description, Rabi, build_cfg, build_expected, default_scope_scale)
@@ -180,7 +177,7 @@ def _make_rabi_spec(name, description, default_scope_scale):
 
 @register_waveform(
     "ramsey",
-    description="Ramsey with fixed free-evolution tau (DEBUG_FIX_TAU_NS mode)",
+    description="Ramsey (repeated Readout -> dark_pre -> pi/2 -> tau -> pi/2 -> dark_post)",
     default_scope_scale="100ns",
 )
 def _make_ramsey_spec(name, description, default_scope_scale):
@@ -197,32 +194,25 @@ def _make_ramsey_spec(name, description, default_scope_scale):
         return cfg
 
     def build_expected(cfg):
-        init_ns = _ticks_to_ns(cfg.init_treg)
+        read_ns = _ticks_to_ns(cfg.read_treg)
+        dark_pre_ns = _ticks_to_ns(cfg.dark_pre_treg)
         pi2_ns = _ticks_to_ns(cfg.mw_pi2_treg)
         tau_ns = _ticks_to_ns(cfg.delay_start_treg)
-        dark_post_ns = _ticks_to_ns(70)  # hardcoded in ramsey.py body()
-        read_ns = _ticks_to_ns(cfg.read_treg)
+        dark_post_ns = _ticks_to_ns(cfg.dark_post_treg)
 
-        # Matches current ramsey.py body(): 1st pi/2 at t=0, sync_all() waits for max(Init, pi/2)
-        t_after_init = max(init_ns, pi2_ns)
-        p2_start = t_after_init + tau_ns
-        read_start = p2_start + pi2_ns + dark_post_ns
+        p1_start = read_ns + dark_pre_ns
+        p2_start = p1_start + pi2_ns + tau_ns
+        total_ns = p2_start + pi2_ns + dark_post_ns
         return ExpectedSequence(
             name="Ramsey (fixed tau)",
-            laser_pulses=[
-                ExpectedPulse("L1_Init", start_ns=0.0, width_ns=init_ns),
-                ExpectedPulse("L2_Read", start_ns=read_start, width_ns=read_ns),
-            ],
+            laser_pulses=[ExpectedPulse("L1_Read_Init", start_ns=0.0, width_ns=read_ns)],
             mw_pulses=[
-                ExpectedPulse("P1_pi2", start_ns=0.0, width_ns=pi2_ns, phase_deg=0.0, freq_mhz=cfg.mw_fMHz),
+                ExpectedPulse("P1_pi2", start_ns=p1_start, width_ns=pi2_ns, phase_deg=0.0, freq_mhz=cfg.mw_fMHz),
                 ExpectedPulse("P2_pi2", start_ns=p2_start, width_ns=pi2_ns, phase_deg=0.0, freq_mhz=cfg.mw_fMHz),
             ],
-            total_window_ns=read_start + read_ns + _ticks_to_ns(cfg.relax_delay_treg),
+            total_window_ns=total_ns,
             mw_freq_mhz=cfg.mw_fMHz,
-            notes=[
-                "Matches current ramsey.py body() where P1 starts at t=0 overlapping Init.",
-                f"tau = {tau_ns:.1f} ns ({cfg.delay_start_treg} ticks)",
-            ],
+            notes=[f"tau = {tau_ns:.1f} ns ({cfg.delay_start_treg} ticks), no relax delay"],
         )
 
     return WaveformTestSpec(name, description, Ramsey, build_cfg, build_expected, default_scope_scale)
@@ -230,7 +220,7 @@ def _make_ramsey_spec(name, description, default_scope_scale):
 
 @register_waveform(
     "cpmg",
-    description="CPMG / Hahn-echo with fixed tau (supports --n-pulses 1..3)",
+    description="CPMG / Hahn-echo (repeated Readout -> dark_pre -> CPMG -> dark_post)",
     default_scope_scale="100ns",
 )
 def _make_cpmg_spec(name, description, default_scope_scale):
@@ -252,15 +242,14 @@ def _make_cpmg_spec(name, description, default_scope_scale):
 
     def build_expected(cfg):
         n = int(cfg.n_pulses)
-        init_ns = _ticks_to_ns(cfg.init_treg)
+        read_ns = _ticks_to_ns(cfg.read_treg)
         dark_pre_ns = _ticks_to_ns(cfg.dark_pre_treg)
         pi2_ns = _ticks_to_ns(cfg.mw_pi2_treg)
         pi_ns = _ticks_to_ns(cfg.mw_pi_treg)
         half_ns = _ticks_to_ns(cfg.half_gap_start_treg)
-        dark_post_ns = _ticks_to_ns(cfg.dark_post_treg + 10)
-        read_ns = _ticks_to_ns(cfg.read_treg)
+        dark_post_ns = _ticks_to_ns(cfg.dark_post_treg)
 
-        cursor = init_ns + dark_pre_ns
+        cursor = read_ns + dark_pre_ns
         mw_pulses = [
             ExpectedPulse("P1_pi2", start_ns=cursor, width_ns=pi2_ns, phase_deg=0.0, freq_mhz=cfg.mw_fMHz)
         ]
@@ -281,18 +270,14 @@ def _make_cpmg_spec(name, description, default_scope_scale):
         mw_pulses.append(
             ExpectedPulse(f"P{n + 2}_pi2", start_ns=cursor, width_ns=pi2_ns, phase_deg=0.0, freq_mhz=cfg.mw_fMHz)
         )
-        cursor += pi2_ns + dark_post_ns
-        read_start = cursor
+        total_ns = cursor + pi2_ns + dark_post_ns
         return ExpectedSequence(
             name="Hahn Echo" if n == 1 else f"CPMG-{n}",
-            laser_pulses=[
-                ExpectedPulse("L1_Init", start_ns=0.0, width_ns=init_ns),
-                ExpectedPulse("L2_Read", start_ns=read_start, width_ns=read_ns),
-            ],
+            laser_pulses=[ExpectedPulse("L1_Read_Init", start_ns=0.0, width_ns=read_ns)],
             mw_pulses=mw_pulses,
-            total_window_ns=read_start + read_ns + _ticks_to_ns(cfg.relax_delay_treg),
+            total_window_ns=total_ns,
             mw_freq_mhz=cfg.mw_fMHz,
-            notes=[f"N={n}, half_gap={half_ns:.1f} ns, total tau={2 * n * half_ns:.1f} ns"],
+            notes=[f"N={n}, half_gap={half_ns:.1f} ns, total tau={2 * n * half_ns:.1f} ns, no relax delay"],
         )
 
     return WaveformTestSpec(name, description, CPMG, build_cfg, build_expected, default_scope_scale)

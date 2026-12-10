@@ -1,8 +1,9 @@
 """
 Ramsey Interferometry on a real RFSoC4x2 board.
 
-Sequence: Init (laser ON) -> dark_pre -> pi/2 -> free evolution tau (swept)
-          -> pi/2 -> dark_post -> Read (laser ON)
+Sequence: repeat [Readout (laser ON) -> dark_pre -> pi/2 -> free evolution tau (swept)
+                  -> pi/2 -> dark_post]
+          (loops directly back to Readout; no separate Init or inter-rep relax delay)
 
 The tProc loops the waveform `reps` times so the Laser PMOD and MW DAC outputs
 can be probed with an oscilloscope. No ADC data is analyzed.
@@ -22,10 +23,10 @@ from utils import format_duration_ns, plot_pulse_sequence, run_with_scale, treg_
 # board_setup must be imported first: it loads .env
 from board_setup import (
     DAC_OFFSET_NS,
-    T_INIT_NS,
     T_DARK_NS,
     T_READ_NS,
     connect_board,
+    ns_to_offset,
     ns_to_treg,
     build_default_config,
 )
@@ -54,11 +55,9 @@ class Ramsey(NVAveragerProgram):
     delay_start_treg   -- tau sweep start
     delay_end_treg     -- tau sweep end
     nsweep_points      -- number of tau sweep points
-    init_treg          -- Init laser pulse width
-    dark_pre_treg      -- gap between end of Init and first pi/2
-    dark_post_treg     -- gap between end of second pi/2 and start of Read
+    dark_pre_treg      -- gap between end of Readout and first pi/2
+    dark_post_treg     -- gap between end of second pi/2 and next Readout
     read_treg          -- Read laser pulse width / ADC integration window
-    relax_delay_treg   -- delay between reps
     """
 
     required_cfg = [
@@ -73,11 +72,9 @@ class Ramsey(NVAveragerProgram):
         "delay_end_treg",
         "nsweep_points",
         "reps",
-        "init_treg",
         "dark_pre_treg",
         "dark_post_treg",
         "read_treg",
-        "relax_delay_treg",
     ]
 
     def initialize(self):
@@ -122,36 +119,16 @@ class Ramsey(NVAveragerProgram):
             self.trigger(ddr4=self.cfg.ddr4, mr=self.cfg.mr, adc_trig_offset=0)
         self.synci(100)
 
+        self.mw_offset_treg = ns_to_offset(DAC_OFFSET_NS)
+        self.mw_gap_treg = self.cfg.dark_pre_treg - self.mw_offset_treg
+        if self.mw_gap_treg < 0:
+            raise ValueError(
+                "dark_pre_treg must be >= DAC_OFFSET_NS converted to tProc ticks; "
+                "increase T_DARK_NS or reduce DAC_OFFSET_NS."
+            )
+
     def body(self):
-        # Init: laser ON
-        self.trigger(
-            pins=[self.cfg.laser_gate_pmod],
-            width=self.cfg.init_treg,
-            adc_trig_offset=0,
-            t=0,
-        )
-
-        # First pi/2 pulse (laser is off).
-        # DAC_OFFSET_NS is intentionally not subtracted here: the later pulses
-        # are timed from the sync() pointer and do not apply it, so subtracting
-        # it would shift this pulse relative to the rest of the sequence.
-        t_pulse1 = self.cfg.init_treg + self.cfg.dark_pre_treg
-        self.pulse(ch=self.cfg.mw_channel, t=0)  # TODO pre dark treg?
-        self.sync_all()
-
-        # Free evolution: MW off, wait for the swept tau
-        self.sync(self.delay_register.page, self.delay_register.addr)
-        self.sync_all()
-
-        # Second pi/2 pulse.
-        # t=0 must be passed explicitly. If t is omitted, pulse()/trigger()
-        # compute a static time at compile time that ignores the runtime tau
-        # inserted by sync(), so the pulse would not move with tau. t=0 plays
-        # at the current time pointer, which sync() has already advanced.
-        self.pulse(ch=self.cfg.mw_channel, t=0)
-        self.sync_all(70)  # TODO use var instead of hardcoding
-
-        # Read: laser ON and ADC trigger
+        # 1. Readout (also acts as Init for upcoming sequence): laser ON + ADC trigger
         self.trigger(
             adcs=self.cfg.adcs,
             pins=[self.cfg.laser_gate_pmod],
@@ -159,23 +136,35 @@ class Ramsey(NVAveragerProgram):
             adc_trig_offset=0,
             t=0,
         )
-
         self.wait_all()
-        self.sync_all(self.cfg.relax_delay_treg)
+        self.sync_all(self.mw_gap_treg)
+
+        # 2. First pi/2 pulse (scheduled mw_offset_treg early to compensate DAC latency)
+        self.pulse(ch=self.cfg.mw_channel, t=0)
+        self.sync_all()
+
+        # 3. Free evolution: MW off, wait for the swept tau
+        self.sync(self.delay_register.page, self.delay_register.addr)
+        self.sync_all()
+
+        # 4. Second pi/2 pulse (t=0 plays at the pointer advanced by sync())
+        self.pulse(ch=self.cfg.mw_channel, t=0)
+
+        # 5. dark_post gap (plus DAC offset) before looping directly back to Readout
+        self.sync_all(self.cfg.dark_post_treg + self.mw_offset_treg)
 
     def acquire(self, raw_data=False, *arg, **kwarg):
         return super().acquire(readouts_per_experiment=1, *arg, **kwarg)
 
     def plot_pulses(self):
         """Plot the Ramsey pulse sequence with configured tau sweep parameters."""
-        init_ns = treg_to_ns(self, self.cfg.init_treg)
+        read_ns = treg_to_ns(self, self.cfg.read_treg)
         dark_pre_ns = treg_to_ns(self, self.cfg.dark_pre_treg)
         pi2_ns = treg_to_ns(self, self.cfg.mw_pi2_treg)
         tau_start_ns = treg_to_ns(self, self.cfg.delay_start_treg)
         tau_end_ns = treg_to_ns(self, self.cfg.delay_end_treg)
-        dark_post_ns = treg_to_ns(self, 70)
-        read_ns = treg_to_ns(self, self.cfg.read_treg)
-        relax_ns = treg_to_ns(self, self.cfg.relax_delay_treg)
+        dark_post_ns = treg_to_ns(self, self.cfg.dark_post_treg)
+        offset_ns = treg_to_ns(self, getattr(self, "mw_offset_treg", 0))
 
         if self.cfg.delay_start_treg == self.cfg.delay_end_treg:
             tau_dur = format_duration_ns(tau_start_ns)
@@ -189,10 +178,11 @@ class Ramsey(NVAveragerProgram):
 
         blocks = [
             {
-                "label": "Init",
-                "duration": format_duration_ns(init_ns),
-                "width": 1.6,
+                "label": "Read / Init",
+                "duration": format_duration_ns(read_ns),
+                "width": 1.8,
                 "laser": True,
+                "adc": True,
             },
             {
                 "label": "dark_pre",
@@ -224,26 +214,14 @@ class Ramsey(NVAveragerProgram):
                 "duration": format_duration_ns(dark_post_ns),
                 "width": 0.9,
             },
-            {
-                "label": "Read",
-                "duration": format_duration_ns(read_ns),
-                "width": 1.6,
-                "laser": True,
-                "adc": True,
-            },
-            {
-                "label": "relax",
-                "duration": format_duration_ns(relax_ns),
-                "width": 0.9,
-            },
         ]
         return plot_pulse_sequence(
             blocks,
-            title="Ramsey Interferometry Pulse Sequence",
+            title="Ramsey Interferometry Pulse Sequence (loop: Readout -> MW)",
             sweep_note=sweep_note,
             reps=self.cfg.reps,
             mw_fMHz=self.cfg.mw_fMHz,
-            footer_note="Note: current body() schedules 1st pi/2 at t=0 (overlaps Init; TODO dark_pre)",
+            footer_note=f"Loops directly back to Readout (no relax delay); DAC offset = {offset_ns:.1f} ns",
         )
 
 
@@ -316,14 +294,14 @@ def main():
         f"= {MW_FMHZ_PAPER}MHz"
     )
     print(
-        f"Assumed Init/Read laser pulse width = {T_INIT_NS:.0f} ns -> {config.init_treg} ticks, "
+        f"Assumed Read/Init laser pulse width = {T_READ_NS:.0f} ns -> {config.read_treg} ticks, "
         f"assumed dark gap = {T_DARK_NS:.0f} ns -> {config.dark_pre_treg} ticks"
     )
 
     prog = Ramsey(config)
 
     print(
-        "\n=== tProcessor assembly compiled successfully (Ramsey: Init-pi/2-tau-pi/2-Read, real hardware) ==="
+        "\n=== tProcessor assembly compiled successfully (Ramsey: repeated Readout -> MW, real hardware) ==="
     )
     print(prog.asm())
 
@@ -339,7 +317,7 @@ def main():
     try:
         fig_dac = prog.plot_pulses()
         plt.suptitle(
-            "QICK DAC Pulse Synthesis (Ramsey: Init-pi/2-tau-pi/2-Read, real board)"
+            "QICK DAC Pulse Synthesis (Ramsey: repeated Readout -> MW, real board)"
         )
         plt.show()
     except Exception as e:

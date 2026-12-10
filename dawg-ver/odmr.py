@@ -105,25 +105,23 @@ class PulsedODMR(NVAveragerProgram):
             )
 
     def body(self):
-        # MW, scheduled mw_offset_treg ticks early to compensate DAC latency.
-        # self.pulse(ch=self.cfg.mw_channel, t=DAC_OFFSET_NS)
-        self.pulse(ch=self.cfg.mw_channel, t=0)
-        self.sync_all()
-
-        # Next Readout: measured from the physical (offset-compensated) end of
-        # MW, through dark_post, so Readout timing is independent of the offset.
-        read_t = self.cfg.mw_treg + self.cfg.dark_post_treg
+        # 1. Readout (also plays Init role for upcoming MW): laser ON + ADC trigger
         self.trigger(
             adcs=self.cfg.adcs,
             pins=[self.cfg.laser_gate_pmod],
             width=self.cfg.read_treg,
             adc_trig_offset=0,
-            t=read_t,
+            t=0,
         )
-
         self.wait_all()
-        # dark_pre gap before the next MW (offset compensation applied again).
+        # dark_pre gap before MW, shortened by mw_offset_treg so physical MW lands at dark_pre
         self.sync_all(self.mw_gap_treg)
+
+        # 2. MW pulse (scheduled mw_offset_treg early to compensate DAC latency)
+        self.pulse(ch=self.cfg.mw_channel, t=0)
+
+        # 3. dark_post gap (plus mw_offset_treg to reference physical MW end) before next Readout
+        self.sync_all(self.cfg.dark_post_treg + self.mw_offset_treg)
 
     def acquire(self, raw_data=False, *arg, **kwarg):
         return super().acquire(readouts_per_experiment=1, *arg, **kwarg)
@@ -139,18 +137,6 @@ class PulsedODMR(NVAveragerProgram):
 
         blocks = [
             {
-                "label": "MW",
-                "mw_label": "MW (pi)",
-                "duration": format_duration_ns(mw_ns),
-                "width": 1.1,
-                "mw": True,
-            },
-            {
-                "label": "dark_post",
-                "duration": format_duration_ns(dark_post_ns),
-                "width": 1.1,
-            },
-            {
                 "label": "Read / Init",
                 "duration": format_duration_ns(read_ns),
                 "width": 2.0,
@@ -162,17 +148,29 @@ class PulsedODMR(NVAveragerProgram):
                 "duration": format_duration_ns(dark_pre_ns),
                 "width": 1.1,
             },
+            {
+                "label": "MW",
+                "mw_label": "MW (pi)",
+                "duration": format_duration_ns(mw_ns),
+                "width": 1.1,
+                "mw": True,
+            },
+            {
+                "label": "dark_post",
+                "duration": format_duration_ns(dark_post_ns),
+                "width": 1.1,
+            },
         ]
         return plot_pulse_sequence(
             blocks,
-            title="PulsedODMR Pulse Sequence (loop: MW -> Read/Init)",
+            title="PulsedODMR Pulse Sequence (loop: Readout -> MW)",
             sweep_note=(
                 f"Single-point / frequency-stepped ODMR (nsweep_points={self.cfg.nsweep_points}, "
                 f"mw_gain={self.cfg.mw_gain})"
             ),
             reps=self.cfg.reps,
             mw_fMHz=self.cfg.mw_fMHz,
-            footer_note=f"Loop repeats back to MW; DAC latency offset = {offset_ns:.1f} ns",
+            footer_note=f"Loops directly back to Readout (no relax delay); DAC latency offset = {offset_ns:.1f} ns",
         )
 
 
@@ -208,7 +206,7 @@ def main():
 
     print(
         "\n=== tProcessor assembly compiled successfully "
-        "(repeated Readout -> MW, no separate one-time Init) ==="
+        "(repeated Readout -> MW, no separate one-time Init or relax delay) ==="
     )
     print(prog.asm())
 

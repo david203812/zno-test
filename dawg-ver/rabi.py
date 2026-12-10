@@ -1,11 +1,11 @@
 """
 Rabi Oscillation on a real RFSoC4x2 board.
 
-Sequence: Laser ON (Init) -> dark -> MW (pulse length swept) -> dark -> Laser ON (Read)
+Sequence: repeat [Readout (laser ON) -> dark_pre -> MW (pulse length swept) -> dark_post]
+          (loops directly back to Readout; no separate Init or inter-rep relax delay)
 
-The MW frequency is fixed and the MW pulse length is swept. The Read laser
-shifts dynamically with the end of the MW pulse so that the post-MW dark gap
-(`dark_post_treg`) remains constant across all sweep steps.
+The MW frequency is fixed and the MW pulse length is swept. Each Readout also
+re-initializes the spin state for the upcoming MW pulse.
 """
 
 from copy import copy
@@ -15,10 +15,10 @@ from utils import format_duration_ns, plot_pulse_sequence, treg_to_ns
 # board_setup must be imported first: it loads .env
 from board_setup import (
     DAC_OFFSET_NS,
-    T_INIT_NS,
     T_DARK_NS,
     T_READ_NS,
     connect_board,
+    ns_to_offset,
     ns_to_treg,
     build_default_config,
 )
@@ -44,13 +44,11 @@ class Rabi(NVAveragerProgram):
                        -- same as PulsedODMR
     mw_fMHz            -- fixed MW frequency
     nsweep_points      -- number of pulse-length sweep points
-    init_treg          -- Init laser pulse width (register units)
-    dark_pre_treg      -- gap between end of Init and start of MW
+    dark_pre_treg      -- gap between end of Readout and start of MW
     mw_treg_start      -- MW pulse length sweep start
     mw_treg_stop       -- MW pulse length sweep stop
-    dark_post_treg     -- fixed gap between end of MW and start of Read
+    dark_post_treg     -- fixed gap between end of MW and next Readout
     read_treg          -- Read laser pulse width / ADC integration window
-    relax_delay_treg   -- delay between reps
     """
 
     required_cfg = [
@@ -62,13 +60,11 @@ class Rabi(NVAveragerProgram):
         "mw_fMHz",
         "nsweep_points",
         "reps",
-        "init_treg",
         "dark_pre_treg",
         "mw_treg_start",
         "mw_treg_stop",
         "dark_post_treg",
         "read_treg",
-        "relax_delay_treg",
     ]
 
     def initialize(self):
@@ -134,54 +130,54 @@ class Rabi(NVAveragerProgram):
             self.trigger(ddr4=self.cfg.ddr4, mr=self.cfg.mr, adc_trig_offset=0)
         self.synci(100)
 
+        self.mw_offset_treg = ns_to_offset(DAC_OFFSET_NS)
+        self.mw_gap_treg = self.cfg.dark_pre_treg - self.mw_offset_treg
+        if self.mw_gap_treg < 0:
+            raise ValueError(
+                "dark_pre_treg must be >= DAC_OFFSET_NS converted to tProc ticks; "
+                "increase T_DARK_NS or reduce DAC_OFFSET_NS."
+            )
+
     def body(self):
-        # 1. Init: laser ON
-        self.trigger(
-            pins=[self.cfg.laser_gate_pmod],
-            width=self.cfg.init_treg,
-            adc_trig_offset=0,
-            t=0,
-        )
-
-        # 2. MW pulse (starts after Init + dark_pre)
-        t_mw = self.cfg.init_treg + self.cfg.dark_pre_treg
-        self.pulse(ch=self.cfg.mw_channel, t=t_mw - ns_to_treg(DAC_OFFSET_NS))
-
-        # 3. Advance tProc time reference to the end of the current MW pulse
-        self.synci(t_mw)
-        self.sync(self.r_mw_len.page, self.r_mw_len.addr)
-
-        # 4. Read: starts at a fixed dark_post_treg after the end of the MW pulse
+        # 1. Readout (also acts as Init for upcoming MW): laser ON + ADC trigger
         self.trigger(
             adcs=self.cfg.adcs,
             pins=[self.cfg.laser_gate_pmod],
             width=self.cfg.read_treg,
             adc_trig_offset=0,
-            t=70,  # TODO extract as env
+            t=0,
         )
-
         self.wait_all()
-        self.sync_all(self.cfg.relax_delay_treg)
+        self.sync_all(self.mw_gap_treg)
+
+        # 2. MW pulse (swept width in r_mw_len)
+        self.pulse(ch=self.cfg.mw_channel, t=0)
+
+        # 3. Advance tProc time reference past runtime MW width + DAC offset + dark_post
+        #    before looping directly back to the next Readout (no relax delay).
+        self.sync(self.r_mw_len.page, self.r_mw_len.addr)
+        self.synci(self.mw_offset_treg + self.cfg.dark_post_treg)
+        self.reset_timestamps()
 
     def acquire(self, raw_data=False, *arg, **kwarg):
         return super().acquire(readouts_per_experiment=1, *arg, **kwarg)
 
     def plot_pulses(self):
         """Plot the Rabi pulse sequence with configured sweep parameters."""
-        init_ns = treg_to_ns(self, self.cfg.init_treg)
+        read_ns = treg_to_ns(self, self.cfg.read_treg)
         dark_pre_ns = treg_to_ns(self, self.cfg.dark_pre_treg)
         mw_start_ns = treg_to_ns(self, self.cfg.mw_treg_start)
         mw_stop_ns = treg_to_ns(self, self.cfg.mw_treg_stop)
-        dark_post_ns = treg_to_ns(self, 70)
-        read_ns = treg_to_ns(self, self.cfg.read_treg)
-        relax_ns = treg_to_ns(self, self.cfg.relax_delay_treg)
+        dark_post_ns = treg_to_ns(self, self.cfg.dark_post_treg)
+        offset_ns = treg_to_ns(self, getattr(self, "mw_offset_treg", 0))
 
         blocks = [
             {
-                "label": "Init",
-                "duration": format_duration_ns(init_ns),
-                "width": 1.8,
+                "label": "Read / Init",
+                "duration": format_duration_ns(read_ns),
+                "width": 1.9,
                 "laser": True,
+                "adc": True,
             },
             {
                 "label": "dark_pre",
@@ -201,29 +197,17 @@ class Rabi(NVAveragerProgram):
                 "duration": format_duration_ns(dark_post_ns),
                 "width": 1.0,
             },
-            {
-                "label": "Read",
-                "duration": format_duration_ns(read_ns),
-                "width": 1.8,
-                "laser": True,
-                "adc": True,
-            },
-            {
-                "label": "relax",
-                "duration": format_duration_ns(relax_ns),
-                "width": 1.0,
-            },
         ]
         return plot_pulse_sequence(
             blocks,
-            title="Rabi Oscillation Pulse Sequence",
+            title="Rabi Oscillation Pulse Sequence (loop: Readout -> MW)",
             sweep_note=(
                 f"Sweep MW width from {format_duration_ns(mw_start_ns)} to "
                 f"{format_duration_ns(mw_stop_ns)} in {self.cfg.nsweep_points} steps"
             ),
             reps=self.cfg.reps,
             mw_fMHz=self.cfg.mw_fMHz,
-            footer_note=f"Readout shifts with MW end (fixed post-MW gap = 70 ticks ~ {dark_post_ns:.1f} ns)",
+            footer_note=f"Loops directly back to Readout (no relax delay); DAC offset = {offset_ns:.1f} ns",
         )
 
 
@@ -258,14 +242,14 @@ def main():
         f"Reference tπ for compilation = {T_PI_NS:.2f} ns (max Rabi frequency ΩR/2π={RABI_FREQ_MAX_MHZ}MHz)"
     )
     print(
-        f"Assumed Init/Read laser pulse width = {T_INIT_NS:.0f} ns -> {config.init_treg} ticks, "
+        f"Assumed Read/Init laser pulse width = {T_READ_NS:.0f} ns -> {config.read_treg} ticks, "
         f"assumed dark gap = {T_DARK_NS:.0f} ns -> {config.dark_post_treg} ticks"
     )
 
     prog = Rabi(config)
 
     print(
-        "\n=== tProcessor assembly compiled successfully (Rabi: Init-MW(sweep length)-Read(dynamic), real hardware) ==="
+        "\n=== tProcessor assembly compiled successfully (Rabi: repeated Readout -> MW, real hardware) ==="
     )
     print(prog.asm())
 
@@ -281,7 +265,7 @@ def main():
     try:
         fig_dac = prog.plot_pulses()
         plt.suptitle(
-            "QICK DAC Pulse Synthesis (Rabi: Init-MW(sweep length)-Read(dynamic), real board)"
+            "QICK DAC Pulse Synthesis (Rabi: repeated Readout -> MW, real board)"
         )
         plt.show()
     except Exception as e:

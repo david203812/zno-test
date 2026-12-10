@@ -3,8 +3,9 @@ CPMG / Hahn-echo pulse sequence on a real RFSoC4x2 (QICK + qickdawg)
 =====================================================================
 Sequence (N = 1 is Hahn echo, N = 2, 3 are CPMG):
 
-    Init(laser ON) -> dark_pre -> pi/2(x) -> [ tau/2N -> pi(y) -> tau/2N ] x N
-                   -> pi/2(x) -> dark_post -> Read(laser ON)
+    repeat [ Readout(laser ON) -> dark_pre -> pi/2(x) -> [ tau/2N -> pi(y) -> tau/2N ] x N
+             -> pi/2(x) -> dark_post ]
+    (loops directly back to Readout; no separate Init or inter-rep relax delay)
 
 tau is the total free-evolution time (excluding MW pulses) and is swept.
 The spacing between neighbouring pi pulses is tau/N; the spacing between the
@@ -29,6 +30,7 @@ from utils import format_duration_ns, plot_pulse_sequence, treg_to_ns
 from board_setup import (
     DAC_OFFSET_NS,
     connect_board,
+    ns_to_offset,
     ns_to_treg,
     tau_ns_to_half_gap_treg,
     ns_per_tick,
@@ -66,11 +68,9 @@ class CPMG(NVAveragerProgram):
     half_gap_start_treg -- sweep start of tau/(2N) (register units)
     half_gap_end_treg   -- sweep end of tau/(2N) (register units)
     nsweep_points       -- number of tau sweep points
-    init_treg           -- Init laser pulse length
-    dark_pre_treg       -- dark gap between Init and first pi/2
-    dark_post_treg      -- dark gap between last pi/2 and Read
+    dark_pre_treg       -- dark gap between Readout and first pi/2
+    dark_post_treg      -- dark gap between last pi/2 and next Readout
     read_treg           -- Read laser pulse length / ADC integration window
-    relax_delay_treg    -- delay between repetitions
     """
 
     required_cfg = [
@@ -88,11 +88,9 @@ class CPMG(NVAveragerProgram):
         "half_gap_end_treg",
         "nsweep_points",
         "reps",
-        "init_treg",
         "dark_pre_treg",
         "dark_post_treg",
         "read_treg",
-        "relax_delay_treg",
     ]
 
     def initialize(self):
@@ -141,6 +139,14 @@ class CPMG(NVAveragerProgram):
             self.trigger(ddr4=self.cfg.ddr4, mr=self.cfg.mr, adc_trig_offset=0)
         self.synci(100)
 
+        self.mw_offset_treg = ns_to_offset(DAC_OFFSET_NS)
+        self.mw_gap_treg = self.cfg.dark_pre_treg - self.mw_offset_treg
+        if self.mw_gap_treg < 0:
+            raise ValueError(
+                "dark_pre_treg must be >= DAC_OFFSET_NS converted to tProc ticks; "
+                "increase T_DARK_NS or reduce DAC_OFFSET_NS."
+            )
+
     def _mw_pulse(self, length_treg, phase_deg):
         """Set length/phase, play one MW pulse at the current time pointer, then advance past it.
 
@@ -160,31 +166,23 @@ class CPMG(NVAveragerProgram):
         self.sync_all()
 
     def body(self):
-        ch = self.cfg.mw_channel
         n = int(self.cfg.n_pulses)
 
-        # --- Init: laser ON, optical pumping ---
+        # --- 1. Readout (also acts as Init): laser ON + ADC trigger ---
         self.trigger(
+            adcs=self.cfg.adcs,
             pins=[self.cfg.laser_gate_pmod],
-            width=self.cfg.init_treg,
+            width=self.cfg.read_treg,
             adc_trig_offset=0,
             t=0,
         )
+        self.wait_all()
+        self.sync_all(self.mw_gap_treg)
 
-        # --- First pi/2 pulse (x axis, phase 0) ---
-        t_pulse1 = self.cfg.init_treg + self.cfg.dark_pre_treg
-        self.set_pulse_registers(
-            ch=ch,
-            style="const",
-            freq=self.cfg.mw_freg,
-            gain=self.cfg.mw_gain,
-            length=self.cfg.mw_pi2_treg,
-            phase=self.deg2reg(0, gen_ch=ch),
-        )
-        self.pulse(ch=ch, t=t_pulse1 - ns_to_treg(DAC_OFFSET_NS))
-        self.sync_all()
+        # --- 2. First pi/2 pulse (x axis, phase 0) ---
+        self._mw_pulse(self.cfg.mw_pi2_treg, 0)
 
-        # --- N refocusing pi pulses (unrolled at compile time) ---
+        # --- 3. N refocusing pi pulses (unrolled at compile time) ---
         # Each iteration: wait tau/2N, pi pulse, wait tau/2N. Consecutive
         # iterations therefore give a tau/N gap between neighbouring pi pulses.
         for _ in range(n):
@@ -192,21 +190,11 @@ class CPMG(NVAveragerProgram):
             self._mw_pulse(self.cfg.mw_pi_treg, self.cfg.pi_phase_deg)
             self.sync(self.gap_register.page, self.gap_register.addr)
 
-        # --- Final pi/2 pulse (x axis): maps the phase onto population ---
+        # --- 4. Final pi/2 pulse (x axis): maps the phase onto population ---
         self._mw_pulse(self.cfg.mw_pi2_treg, 0)
-        self.sync_all(self.cfg.dark_post_treg)
 
-        # --- Read: laser ON + ADC trigger ---
-        self.trigger(
-            adcs=self.cfg.adcs,
-            pins=[self.cfg.laser_gate_pmod],
-            width=self.cfg.read_treg,
-            adc_trig_offset=0,
-            t=10,
-        )
-
-        self.wait_all()
-        self.sync_all(self.cfg.relax_delay_treg)
+        # --- 5. dark_post gap (plus DAC offset) before looping back to Readout ---
+        self.sync_all(self.cfg.dark_post_treg + self.mw_offset_treg)
 
     def acquire(self, raw_data=False, *arg, **kwarg):
         return super().acquire(readouts_per_experiment=1, *arg, **kwarg)
@@ -214,7 +202,7 @@ class CPMG(NVAveragerProgram):
     def plot_pulses(self):
         """Plot the CPMG / Hahn-echo pulse sequence with configured parameters."""
         n = int(self.cfg.n_pulses)
-        init_ns = treg_to_ns(self, self.cfg.init_treg)
+        read_ns = treg_to_ns(self, self.cfg.read_treg)
         dark_pre_ns = treg_to_ns(self, self.cfg.dark_pre_treg)
         pi2_ns = treg_to_ns(self, self.cfg.mw_pi2_treg)
         pi_ns = treg_to_ns(self, self.cfg.mw_pi_treg)
@@ -222,9 +210,8 @@ class CPMG(NVAveragerProgram):
         half_end_ns = treg_to_ns(self, self.cfg.half_gap_end_treg)
         tau_start_ns = 2 * n * half_start_ns
         tau_end_ns = 2 * n * half_end_ns
-        dark_post_ns = treg_to_ns(self, self.cfg.dark_post_treg + 10)
-        read_ns = treg_to_ns(self, self.cfg.read_treg)
-        relax_ns = treg_to_ns(self, self.cfg.relax_delay_treg)
+        dark_post_ns = treg_to_ns(self, self.cfg.dark_post_treg)
+        offset_ns = treg_to_ns(self, getattr(self, "mw_offset_treg", 0))
 
         is_swept = self.cfg.half_gap_start_treg != self.cfg.half_gap_end_treg
         if is_swept:
@@ -241,10 +228,11 @@ class CPMG(NVAveragerProgram):
 
         blocks = [
             {
-                "label": "Init",
-                "duration": format_duration_ns(init_ns),
-                "width": 1.5,
+                "label": "Read / Init",
+                "duration": format_duration_ns(read_ns),
+                "width": 1.6,
                 "laser": True,
+                "adc": True,
             },
             {
                 "label": "dark_pre",
@@ -309,29 +297,20 @@ class CPMG(NVAveragerProgram):
                     "duration": format_duration_ns(dark_post_ns),
                     "width": 0.95,
                 },
-                {
-                    "label": "Read",
-                    "duration": format_duration_ns(read_ns),
-                    "width": 1.5,
-                    "laser": True,
-                    "adc": True,
-                },
-                {
-                    "label": "relax",
-                    "duration": format_duration_ns(relax_ns),
-                    "width": 0.9,
-                },
             ]
         )
 
         seq_name = "Hahn Echo" if n == 1 else f"CPMG-{n}"
         return plot_pulse_sequence(
             blocks,
-            title=f"{seq_name} Pulse Sequence",
+            title=f"{seq_name} Pulse Sequence (loop: Readout -> MW)",
             sweep_note=sweep_note,
             reps=self.cfg.reps,
             mw_fMHz=self.cfg.mw_fMHz,
-            footer_note=f"Refocusing pulse phase = {self.cfg.pi_phase_deg:g} deg; post-MW includes +10 ticks Read offset",
+            footer_note=(
+                f"Refocusing pulse phase = {self.cfg.pi_phase_deg:g} deg; "
+                f"loops directly back to Readout (DAC offset = {offset_ns:.1f} ns)"
+            ),
         )
 
 
