@@ -59,7 +59,7 @@ DEV = _env("DEV", strtobool)
 
 # ---- timing shared by all sequences ----------------------------------------
 T_INIT_NS = 50000.0  # Init laser pulse width
-T_DARK_NS = 200.0  # dark gaps around the MW sequence
+T_DARK_NS = 300.0  # dark gaps around the MW sequence (must exceed DAC_OFFSET_NS by >= ~50 ns)
 T_READ_NS = 150000.0  # Read laser pulse width / ADC integration window
 T_DELAY_NS = 200.0
 

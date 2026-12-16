@@ -102,7 +102,7 @@ def _ticks_to_ns(ticks: int) -> float:
 @register_waveform(
     "odmr",
     description="PulsedODMR (repeated Readout -> dark_pre -> MW -> dark_post)",
-    default_scope_scale="100ns",
+    default_scope_scale="200ns",
 )
 def _make_odmr_spec(name, description, default_scope_scale):
     from odmr import MW_FMHZ_PAPER, PulsedODMR, T_PI_NS
@@ -139,7 +139,7 @@ def _make_odmr_spec(name, description, default_scope_scale):
 @register_waveform(
     "rabi",
     description="Rabi (repeated Readout -> dark_pre -> MW -> dark_post, fixed width)",
-    default_scope_scale="100ns",
+    default_scope_scale="200ns",
 )
 def _make_rabi_spec(name, description, default_scope_scale):
     from rabi import MW_FMHZ_PAPER, Rabi, T_PI_NS
@@ -178,7 +178,7 @@ def _make_rabi_spec(name, description, default_scope_scale):
 @register_waveform(
     "ramsey",
     description="Ramsey (repeated Readout -> dark_pre -> pi/2 -> tau -> pi/2 -> dark_post)",
-    default_scope_scale="100ns",
+    default_scope_scale="200ns",
 )
 def _make_ramsey_spec(name, description, default_scope_scale):
     from ramsey import MW_FMHZ_PAPER, Ramsey, T_PI2_NS
@@ -221,7 +221,7 @@ def _make_ramsey_spec(name, description, default_scope_scale):
 @register_waveform(
     "cpmg",
     description="CPMG / Hahn-echo (repeated Readout -> dark_pre -> CPMG -> dark_post)",
-    default_scope_scale="100ns",
+    default_scope_scale="200ns",
 )
 def _make_cpmg_spec(name, description, default_scope_scale):
     from cpmg import CPMG, MW_FMHZ_PAPER, PI_PHASE_DEG, T_PI2_NS, T_PI_NS
@@ -340,6 +340,24 @@ def compare_capture_with_expected(
     # --- 1. Laser PMOD checks ---
     meas_laser = _detect_ttl_pulses(t_s, v_laser)
     exp_laser = expected.laser_pulses
+
+    # If multiple reps were captured in one scope window, slice one complete
+    # Readout -> MW cycle starting just before the first unclipped Laser Readout edge.
+    dt_ns = float(np.median(np.diff(t_s))) * 1e9 if len(t_s) > 1 else 2.0
+    t_min_ns, t_max_ns = float(t_s[0] * 1e9), float(t_s[-1] * 1e9)
+    for l_start_ns, _ in meas_laser:
+        if l_start_ns <= t_min_ns + 1.5 * dt_ns:
+            continue  # skip pulse clipped at the left edge of the capture window
+        cycle_start_ns = l_start_ns - 10.0
+        cycle_end_ns = l_start_ns + expected.total_window_ns - 10.0
+        if cycle_start_ns >= t_min_ns and cycle_end_ns <= t_max_ns:
+            mask = (t_s * 1e9 >= cycle_start_ns) & (t_s * 1e9 <= cycle_end_ns)
+            t_s = t_s[mask]
+            v_laser = v_laser[mask]
+            v_mw = v_mw[mask]
+            meas_laser = _detect_ttl_pulses(t_s, v_laser)
+            break
+
     count_ok = bool(len(meas_laser) == len(exp_laser))
     checks.append(("laser_count", int(len(meas_laser)), int(len(exp_laser)), count_ok))
     if not count_ok:
@@ -353,8 +371,10 @@ def compare_capture_with_expected(
             failures.append(f"{exp_lp.name} width {m_width:.2f} ns != {exp_lp.width_ns:.2f} ns")
 
     # --- 2. MW pulse detection, frequency & phase fit (reusing phase_analyze.py) ---
+    # Bridge intra-pulse zero-crossings (~0.65 carrier period, >= 4 ns) without merging separate pulses
+    merge_gap_ns = max(4.0, 0.65 * (1000.0 / max(1.0, expected.mw_freq_mhz)))
     try:
-        mw_indices = detect_pulses(t_s, v_mw, threshold_ratio=0.25, merge_gap_ns=2.0)
+        mw_indices = detect_pulses(t_s, v_mw, threshold_ratio=0.25, merge_gap_ns=merge_gap_ns)
     except ValueError as exc:
         mw_indices = []
         failures.append(f"MW detection failed: {exc}")
@@ -425,6 +445,20 @@ def compare_capture_with_expected(
             if not gap_ok:
                 failures.append(f"MW gap {i + 1}->{i + 2}: {meas_gap:.2f} ns != {exp_gap:.2f} ns")
 
+        # Cross-channel dark_pre alignment check (Readout end -> first MW start)
+        if meas_laser and exp_laser and exp_mw:
+            l1_end = meas_laser[0][0] + meas_laser[0][1]
+            if meas_mw_info[0]["start_ns"] >= l1_end:
+                meas_dark_pre = meas_mw_info[0]["start_ns"] - l1_end
+                exp_dark_pre = exp_mw[0].start_ns - (exp_laser[0].start_ns + exp_laser[0].width_ns)
+                pre_ok = bool(abs(meas_dark_pre - exp_dark_pre) <= time_tol_ns)
+                checks.append(("dark_pre_ns", round(float(meas_dark_pre), 2), round(float(exp_dark_pre), 2), pre_ok))
+                if not pre_ok:
+                    failures.append(
+                        f"dark_pre mismatch: {meas_dark_pre:.2f} ns != {exp_dark_pre:.2f} ns "
+                        f"(adjust DAC_OFFSET_NS by {meas_dark_pre - exp_dark_pre:+.1f} ns)"
+                    )
+
     # --- 3. Optional comparison plot ---
     if save_path:
         if matplotlib.get_backend().lower() != "agg":
@@ -481,6 +515,7 @@ def run_single_test(spec: WaveformTestSpec, args: argparse.Namespace, soc=None):
 
         # Arm single trigger on oscilloscope before playing the RFSoC waveform
         scpi.set_scale(scope_scale)
+        scpi.set_delay(0.0)
         scpi.set_trigger("SING")
         time.sleep(0.3)
         prog.acquire(soc, progress=True)

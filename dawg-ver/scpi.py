@@ -60,8 +60,11 @@ def SocketSend(sock, cmd):
 def set_trigger(mode="SING"):
     s = SocketConnect()
     try:
-        cmd = f"TRIG:MODE {mode}"
-        SocketSend(s, cmd.encode())
+        if mode.upper().startswith("SING"):
+            SocketSend(s, b":TRIGger:MODE SINGle")
+            SocketSend(s, b":TRIGger:RUN")
+        else:
+            SocketSend(s, f":TRIGger:MODE {mode}".encode())
     except Exception as e:
         print(f"Failed: {e}")
     finally:
@@ -69,10 +72,23 @@ def set_trigger(mode="SING"):
 
 
 def set_scale(scale):
-    d = {"20ns": "2.00E-08", "50ns": "5.00E-08", "100ns": "1.00E-07", "5us": "5.00E-06"}
+    d = {
+        "10ns": "1.00E-08",
+        "20ns": "2.00E-08",
+        "50ns": "5.00E-08",
+        "100ns": "1.00E-07",
+        "200ns": "2.00E-07",
+        "500ns": "5.00E-07",
+        "1us": "1.00E-06",
+        "2us": "2.00E-06",
+        "5us": "5.00E-06",
+        "10us": "1.00E-05",
+        "20us": "2.00E-05",
+        "50us": "5.00E-05",
+    }
     s = SocketConnect()
     try:
-        cmd = f":TIMebase:SCALe {d.get(scale, '1.00')}"
+        cmd = f":TIMebase:SCALe {d.get(scale, scale)}"
         SocketSend(s, cmd.encode())
 
         # Optional: query back the setting to verify it took effect
@@ -82,6 +98,15 @@ def set_scale(scale):
         print(f"Failed: {e}")
     finally:
         SocketClose(s)
+
+
+def set_delay(delay_s=0.0, ip=remote_ip, port_num=port):
+    """Set oscilloscope horizontal trigger delay (:TIMebase:DELay) in seconds."""
+    sock = _connect_or_raise(ip, port_num)
+    try:
+        sock.sendall(f":TIMebase:DELay {delay_s:.6E}\n".encode("ascii"))
+    finally:
+        sock.close()
 
 
 def _connect_or_raise(ip=remote_ip, port_num=port, timeout_s=5.0):
@@ -166,11 +191,7 @@ def identify_scope(ip=remote_ip, port_num=port):
 
 
 def wait_for_trigger(timeout_s=10.0, poll_interval_s=0.1, ip=remote_ip, port_num=port):
-    """Poll the oscilloscope until single-shot acquisition completes.
-
-    TODO: Verify the status query for your exact Siglent model after running *IDN?
-    (e.g., ':TRIGger:STATus?' returning 'Stop' vs 'INR?').
-    """
+    """Poll the SDS824X HD until single-shot acquisition completes (:TRIGger:STATus? -> Stop)."""
     sock = _connect_or_raise(ip, port_num)
     deadline = time.monotonic() + timeout_s
     try:
@@ -184,31 +205,55 @@ def wait_for_trigger(timeout_s=10.0, poll_interval_s=0.1, ip=remote_ip, port_num
         sock.close()
 
 
-def fetch_waveform(channel="C1", ip=remote_ip, port_num=port):
-    """Pull a captured waveform from the oscilloscope and convert it to (t_s, v_volts).
+def parse_wavedesc(desc):
+    """Parse Siglent 346-byte WAVEDESC binary preamble into scaling metadata."""
+    import struct
 
-    TODO: Confirm exact Siglent SCPI dialect with *IDN? at the lab:
-      - Newer SDS2000X+/SDS1000X-HD: ':WAVeform:SOURce C1', ':WAVeform:DATA?', ':WAVeform:PREamble?'
-      - Older SDS1000X-E / SDS2000X: 'C1:WF? DAT2', 'C1:VDIV?', 'C1:OFST?', 'SARA?'
-    """
+    if len(desc) < 346 or not desc.startswith(b"WAVEDESC"):
+        raise ValueError(f"Unexpected WAVEDESC header (len={len(desc)}, prefix={desc[:16]!r})")
+
+    comm_type, comm_order = struct.unpack_from("<2H", desc, 32)
+    endian = "<" if comm_order == 0 else ">"
+    wave_array_count = struct.unpack_from(f"{endian}i", desc, 116)[0]
+    v_gain_raw, v_offset_raw, code_per_div = struct.unpack_from(f"{endian}3f", desc, 156)
+    dt = struct.unpack_from(f"{endian}f", desc, 176)[0]
+    t0 = struct.unpack_from(f"{endian}d", desc, 180)[0]
+    probe = struct.unpack_from(f"{endian}f", desc, 328)[0]
+
+    return {
+        "comm_type": comm_type,  # 0 = BYTE (int8), 1 = WORD (int16)
+        "endian": endian,
+        "count": wave_array_count,
+        "vdiv": v_gain_raw * probe,
+        "vofst": v_offset_raw * probe,
+        "code_per_div": code_per_div,
+        "dt": dt,
+        "t0": t0,
+        "probe": probe,
+    }
+
+
+def fetch_waveform(channel="C1", ip=remote_ip, port_num=port):
+    """Pull a captured waveform from the Siglent SDS824X HD and convert to (t_s, v_volts)."""
     import numpy as np
 
     sock = _connect_or_raise(ip, port_num)
     try:
-        # Skeleton implementation targeting Siglent ':WAVeform:*' SCPI commands;
-        # update command strings here if *IDN? indicates legacy 'Cx:WF? DAT2' syntax.
         sock.sendall(f":WAVeform:SOURce {channel}\n".encode("ascii"))
-        sock.sendall(b":WAVeform:WIDTh BYTE\n")
-        vdiv = float(query_text(sock, f":{channel}:VDIV?").split()[-1].rstrip("V"))
-        ofst = float(query_text(sock, f":{channel}:OFST?").split()[-1].rstrip("V"))
-        sara = float(query_text(sock, ":ACQuire:SRATe?").split()[-1].rstrip("Sa/s"))
+        sock.sendall(b":WAVeform:WIDTh WORD\n")
+        sock.sendall(b":WAVeform:STARt 0\n:WAVeform:POINt 0\n")
+        desc = query_binary_block(sock, ":WAVeform:PREamble?")
+        meta = parse_wavedesc(desc)
         raw_bytes = query_binary_block(sock, ":WAVeform:DATA?")
 
-        codes = np.frombuffer(raw_bytes, dtype=np.int8).astype(np.float64)
-        # Siglent 8-bit scaling: V = code * (vdiv / 25) - ofst (verify grid factor for model)
-        volts = codes * (vdiv / 25.0) - ofst
-        dt = 1.0 / sara
-        t_s = np.arange(len(volts), dtype=np.float64) * dt
+        base_dtype = np.int16 if meta["comm_type"] == 1 else np.int8
+        dtype = np.dtype(base_dtype).newbyteorder(meta["endian"])
+        codes = np.frombuffer(raw_bytes, dtype=dtype).astype(np.float64)
+        if meta["count"] > 0 and len(codes) > meta["count"]:
+            codes = codes[: meta["count"]]
+
+        volts = codes * (meta["vdiv"] / meta["code_per_div"]) - meta["vofst"]
+        t_s = np.arange(len(volts), dtype=np.float64) * meta["dt"]
         return t_s, volts
     finally:
         sock.close()
